@@ -46,7 +46,7 @@ Start with milestones 0 and 1. If manually controlled RAW works, use it for Nigh
 - Capture at least a steady city scene with bright signage, a dark stationary scene, and moving car lights or water. Compare against a short frame, a long frame, the unbracketed stack, and Huawei stock modes where applicable.
 - For an HDR-capable profile, the final output retains a highlight clipped in the long-only stack and improves measurable shadow noise relative to the short frame at matched rendering. Inspect registration, color, moving subjects, hot pixels, and transition artifacts at full size.
 - For creative modes, verify that trails remain visually continuous at the intended subject speed and that Long Exposure retains appropriate brightness. Record the timing and use a reproducible moving-light scene when comparing capture strategies.
-- Test permission denial and revocation, backgrounding, repeated runs, low storage, high temperature, capture failure and stop during a long frame. The app should give an actionable status and recover cleanly once the camera is available again.
+- Test permission denial and revocation, backgrounding, repeated runs, low storage, high temperature, capture failure and stop during a long frame against the pass conditions in the [lifecycle tests](device-validation.md#lifecycle-tests). Every run accounts for each started frame exactly once, keeps the UI responsive, saves the partial result or last checkpoint, shows the remaining time when a frame cannot be interrupted, and leaves the camera reopenable.
 - Keep the first release offline and foreground-only. Keep the display awake during capture, release resources when leaving, and export diagnostic images or reports only with a user action.
 
 ## Later work
