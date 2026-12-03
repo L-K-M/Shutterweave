@@ -1,6 +1,6 @@
 # Shutterweave
 
-Shutterweave is an in-progress offline Android camera. This initial build provides a rear-camera preview and preliminary inventory only. No photographic mode, probe qualification, or export is implemented yet.
+Shutterweave is an in-progress offline Android camera. This initial build provides a rear-camera preview and preliminary still/repeating delivery probe only. No photographic mode, probe qualification, or export is implemented yet.
 
 Requires JDK 21, Android SDK platform 36 and build tools, and network access for the pinned Gradle dependencies. Set `ANDROID_HOME` to the SDK directory.
 

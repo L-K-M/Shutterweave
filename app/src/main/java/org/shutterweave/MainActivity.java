@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
         status = new TextView(this); status.setPadding(16,16,16,16); root.addView(status);
         preview = new TextureView(this); root.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1));
         Button permission = new Button(this); permission.setText("Grant camera access / retry"); permission.setOnClickListener(v -> requestCamera()); root.addView(permission);
-        Button diagnostics = new Button(this); diagnostics.setText("Diagnostics"); diagnostics.setOnClickListener(v -> inventory()); root.addView(diagnostics);
+        Button diagnostics = new Button(this); diagnostics.setText("Diagnostics"); diagnostics.setOnClickListener(v -> startActivity(new android.content.Intent(this, ProbeActivity.class))); root.addView(diagnostics);
         setContentView(root);
         preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) { open(); }
