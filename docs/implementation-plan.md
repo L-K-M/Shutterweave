@@ -10,7 +10,7 @@ The first release aims to offer three modes:
 | --- | --- | --- |
 | Night HDR | One photo with detail in both lit signs and dark surroundings | At least two reproducible exposure levels. Prefer RAW, with processed HDR conditional on measured response. |
 | Long Exposure | Smooth motion from water, clouds, or traffic | Repeated frames with measured timing. Show actual light-collection time. |
-| Light Trails | Bright moving lights drawn across a stable scene | A stream with enough temporal coverage to avoid visible breaks in the target scene. |
+| Light Trails | Bright moving lights drawn across a stable scene | A stream whose per-row gap, multiplied by a light's image speed, stays below that light's image width: about 3.6 ms for a 5 px headlight at 50 km/h, 30 m away, in a 4,096 px wide frame with a 69° field of view. |
 
 Use one rear camera per shot. The baseline target is the rear wide camera. Optional lens selection can follow per-lens validation. Star-specific alignment, handheld motion compensation, multi-camera fusion, and native HarmonyOS NEXT are later projects. An editable merged RAW master is a later deliverable. A minute is a total capture target and may contain tens or hundreds of short frames.
 
@@ -43,8 +43,8 @@ Start with milestones 0 and 1. If manually controlled RAW works, use it for Nigh
 
 ## Release criteria on the Huawei
 
-- Capture at least a steady city scene with bright signage, a dark stationary scene, and moving car lights or water. Compare against a short frame, a long frame, the unbracketed stack, and Huawei stock modes where applicable.
-- For an HDR-capable profile, the final output retains a highlight clipped in the long-only stack and improves measurable shadow noise relative to the short frame at matched rendering. Inspect registration, color, moving subjects, hot pixels, and transition artifacts at full size.
+- Capture at least a steady city scene with bright signage, a dark stationary scene, and moving car lights or water. Compare against a short frame, a long frame, short-only and long-only stacks of the same total capture time, and Huawei stock modes where applicable.
+- For an HDR-capable profile, compare at matched rendering against the equal-time short-only and long-only stacks, not a single short frame, which any stack beats. The final output retains a highlight clipped in the long-only stack and has lower shadow noise than the short-only stack. Its shadow noise is at most 1.1 times the long-only stack's noise times √(total time / long-bracket time), the penalty expected from giving part of the window to short frames. Edge sharpness (MTF50 on a slanted-edge target) is no more than 10% below the short-only stack's, so denoising cannot buy the noise result. Inspect registration, color, moving subjects, hot pixels, and transition artifacts at full size.
 - For creative modes, verify that trails remain visually continuous at the intended subject speed and that Long Exposure retains appropriate brightness. Record the timing and use a reproducible moving-light scene when comparing capture strategies.
 - Test permission denial and revocation, backgrounding, repeated runs, low storage, high temperature, capture failure and stop during a long frame. The app should give an actionable status and recover cleanly once the camera is available again.
 - Keep the first release offline and foreground-only. Keep the display awake during capture, release resources when leaving, and export diagnostic images or reports only with a user action.
