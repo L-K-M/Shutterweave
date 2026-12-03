@@ -1,11 +1,14 @@
 # Shutterweave
 
-Shutterweave is a planned Android camera for night HDR and long exposures. It will combine full-resolution stills or a continuous stream of camera frames to capture shadow detail, protect highlights, and render effects such as light trails and silky water.
+Shutterweave is an in-progress offline Android camera. This initial build provides a rear-camera preview and preliminary inventory only. No photographic mode, probe qualification, or export is implemented yet.
 
-The first test device is a Huawei phone running HarmonyOS 4. Its exact model, firmware, and usable third-party camera modes will be measured on the phone. The app will use Android Camera2 with no dependency on Google or Huawei mobile services.
+Requires JDK 21, Android SDK platform 36 and build tools, and network access for the pinned Gradle dependencies. Set `ANDROID_HOME` to the SDK directory.
 
-- [Implementation plan](docs/implementation-plan.md) covers scope, architecture, milestones, and release criteria.
-- [Huawei probe and device validation](docs/device-validation.md) specifies what to build and measure first.
-- [Capture, image processing, and export](docs/imaging-pipeline.md) specifies the capture recipes, merge, rendering, and output tests.
+```sh
+./gradlew clean assembleDebug test lint
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-This repository currently contains planning documents. See [LICENSE](LICENSE).
+Launch Shutterweave, grant camera access, and use Diagnostics for the preliminary inventory. For the handset protocol and planned acceptance gates see [device validation](docs/device-validation.md), [imaging pipeline](docs/imaging-pipeline.md), and [implementation plan](docs/implementation-plan.md). Current evidence and remaining work are in [validation](docs/validation-record.md).
+
+See [LICENSE](LICENSE).
