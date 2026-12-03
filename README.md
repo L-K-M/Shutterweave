@@ -1,6 +1,6 @@
 # Shutterweave
 
-Shutterweave is a planned Android camera for night HDR and long exposures. It will combine full-resolution stills or a continuous stream of camera frames to capture shadow detail, protect highlights, and render effects such as light trails and silky water.
+Shutterweave is a planned Android camera for night HDR and long exposures. It will combine high-resolution stills (binned or full size, as the handset measures best for night) or a continuous stream of camera frames to capture shadow detail, protect highlights, and render effects such as light trails and silky water.
 
 The first test device is a Huawei phone running HarmonyOS 4. Its exact model, firmware, and usable third-party camera modes will be measured on the phone. The app will use Android Camera2 with no dependency on Google or Huawei mobile services.
 
