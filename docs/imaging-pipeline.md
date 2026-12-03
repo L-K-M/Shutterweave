@@ -17,7 +17,7 @@ Fewer, longer frames reduce the number of read-noise contributions for a fixed i
 ## Calibration and registration
 
 - For RAW use black level per CFA site, dynamic values when reliable, sensor white level, and matching exposure calibration. Preserve signed residuals until the relevant noise statistics or stack are computed to avoid bias near black. Estimate signal in a common scene-linear scale, initially at fixed gain. Add calibrated ISO scaling only after validating the response. Apply lens shading only when warranted by metadata and flat-field observations. Detect hot pixels from darks and repeatability without deleting faint point sources by default.
-- For YUV unpack declared strides and range. Convert using the known or verified color matrix and transfer behavior. Establish a stable approximate response curve from test sequences before merging processed brackets. If a useful overlap or stable response is absent, permit creative stacking where it works and leave Night HDR unavailable for the configuration.
+- For YUV unpack declared strides and range. Convert using the known or verified color matrix and transfer behavior. Establish a stable approximate response curve from test sequences before merging processed brackets. If a useful overlap or stable response is absent, permit creative stacking where it works and leave Night HDR unavailable for the configuration. In the darkest region of interest, the per-frame noise must span at least one output code or averaging cannot recover the signal; with only 2.55 codes per 1% of white in an 8-bit linear output, a gamma-encoded output with a verified inverse suits faint shadows better than a linear contrast curve.
 - Use a sharp short exposure as the HDR registration and motion reference. Start by checking tripod stability on downsampled luminance and estimating a small translation from textured static patches. Reject unreliable registration. Align using a Bayer-aware transform or demosaic before applying arbitrary shifts to avoid mixing CFA sites. Treat moving subjects and large alignment errors as a distinct acceptance case. In Night HDR, use a motion mask and an appropriate single reference exposure in moving regions as a first deghosting strategy.
 - Validate color against a known target in representative illumination. Start with a verified RAW color conversion and fixed per-shot white balance. If vendor RAW metadata produces an incorrect CFA or color pipeline, gate that RAW mode or add a measured calibration for the specific sensor before enabling it.
 
@@ -27,7 +27,48 @@ For Night HDR, accumulate a mean and confidence statistics per exposure group. M
 
 For Long Exposure, integrate the scene over time using an exposure-weighted average of accepted exposure-normalized frames. Apply stable brightness rendering after integration. Moving subjects in this mode provide the intended blur. For Light Trails, compare each frame to a stable background and accumulate bright transient contributions with a maximum or lighten combine. Use a threshold above the measured noise floor, and preserve color by preferring the selected bright contribution over independent maxima of unrelated RGB channels. Record accepted coverage for both modes.
 
-Keep CPU processing deterministic with representative desktop fixtures and a bounded frame pool on the phone. Process and drop frames explicitly when the queue fills. Never keep a whole burst of full-resolution buffers in memory. A single 12 MP RAW16 frame costs roughly 24 MB before row padding, and one float RGB buffer at that resolution costs roughly 144 MB. Use a preview pyramid, compact bracket sums, tiling or disk spill as appropriate, and measure peak memory and throughput with the real capture streams. Consider GPU acceleration only when measured throughput or latency misses the handset budget. Keep CPU/GPU comparisons against the same reference cases.
+Keep CPU processing deterministic with representative desktop fixtures and a bounded frame pool on the phone. Process and drop frames explicitly when the queue fills. Never keep a whole burst of full-resolution buffers in memory. Use a preview pyramid, compact bracket sums and tiling as appropriate, and measure peak memory and throughput with the real capture streams. Consider GPU acceleration only when measured throughput or latency misses the handset budget. Keep CPU/GPU comparisons against the same reference cases.
+
+## Throughput, memory and resolution budget
+
+### Budget at plausible resolutions
+
+Assumptions: RAW16 at 2 bytes per pixel before row padding; YUV_420_888 at 1.5 bytes per pixel; accumulators kept in the Bayer domain as a float32 sum and a float32 sum of squares, 8 bytes per pixel; a demosaiced float32 RGB buffer at 12 bytes per pixel; an ImageReader depth of three; two bracket groups held at once. Sizes follow RAW outputs published for Huawei sensors (50 MP 8192×6144, 40 MP 7296×5472, 12.5 MP 4096×3072, 12 MP 3968×2976).
+
+| Output size | Pixels | One RAW16 frame | Bayer accumulator | Float RGB buffer | Peak, two-bracket capture |
+| --- | --- | --- | --- | --- | --- |
+| 50 MP | 50.3 M | 101 MB | 403 MB | 604 MB | about 1.9 GB |
+| 40 MP | 39.9 M | 80 MB | 319 MB | 479 MB | about 1.5 GB |
+| 12.5 MP | 12.6 M | 25 MB | 101 MB | 151 MB | about 0.48 GB |
+| 12 MP | 11.8 M | 24 MB | 95 MB | 142 MB | about 0.45 GB |
+
+Peak is three reader buffers, two accumulators, one float32 Bayer working plane and the demosaiced render, before the preview pyramid and the JPEG encoder. Tiling the demosaic removes the render buffer but not the accumulators. Two float RGB accumulators would be three times larger than the Bayer ones, which is why sums stay in the Bayer domain until rendering.
+
+Memory traffic is about 18 bytes per pixel per accumulated frame (read the frame, read and write two accumulators):
+
+| Output size | Per frame | At 1 frame/s | At 10 frames/s | At 30 frames/s | One-core CPU time per frame |
+| --- | --- | --- | --- | --- | --- |
+| 50 MP | 906 MB | 0.9 GB/s | 9.1 GB/s | 27 GB/s | 0.2 to 0.8 s |
+| 12.5 MP | 226 MB | 0.23 GB/s | 2.3 GB/s | 6.8 GB/s | 50 to 200 ms |
+
+The CPU range assumes 10 cycles per pixel vectorized and 40 scalar on a 2.5 GHz core; it is a floor for planning, not a measurement. Streaming a 50 MP RAW stream at video rates is beyond a phone's memory bus shared with the ISP and GPU; at one frame per second both sizes fit. Disk spill cannot replace accumulators at full resolution: 60 frames of 50 MP RAW16 are 6.0 GB, 3.8 GB as RAW10, against 1.5 GB for binned 12.5 MP. Spill only downsampled preview tiles or a few diagnostic frames.
+
+### Decide the output resolution from measurements
+
+The API's default sensor mode is usually binned "in order to improve low light performance", and the unbinned mode is a separate stream map. Combining four pixels roughly doubles read-noise-limited SNR and quarters the data, so the binned size is the better default for night scenes unless measurements show otherwise. During milestone 1, stream each candidate size into a trivial accumulator for 60 s and record consumed frames, dropped frames, milliseconds per frame and peak proportional set size. Choose the largest size that is consumed without drops at the planned frame rate and keeps peak memory under the budget derived from the table above; treat full resolution as a daytime option until then.
+
+### Frame length and read noise
+
+The tradeoff above can be quantified. For a 60 s window, gapless, with 2 e⁻ of read noise per frame, the SNR of a stack of N short frames relative to one 60 s exposure is √((60·R + 4) / (60·R + N·4)) for a scene rate R per pixel:
+
+| Scene rate per pixel | 1/30 s frames | 1/8 s frames | 1 s frames | 4 s frames | 15 s frames |
+| --- | --- | --- | --- | --- | --- |
+| 20 e⁻/s, lit city surfaces | 0.38 | 0.62 | 0.91 | 0.98 | 1.00 |
+| 5 e⁻/s | 0.20 | 0.37 | 0.75 | 0.92 | 0.98 |
+| 1 e⁻/s, city sky | 0.09 | 0.18 | 0.46 | 0.73 | 0.92 |
+| 0.3 e⁻/s, dark site | 0.06 | 0.11 | 0.29 | 0.53 | 0.80 |
+
+In deep shadows, 1 s frames reach about half the SNR of one long exposure and 4 s frames recover most of it, so the longest honored frame matters more than the frame count, and a verified 4 to 15 s frame is worth 1.2 to 2 times the shadow SNR of 1 s frames in city-sky and darker conditions, and little on lit surfaces. Stacking keeps log2(60 s / t) stops of highlight headroom over a single 60 s exposure and adds half a stop of dynamic range per doubling of the frame count: with 60 frames that is 5.9 stops of headroom and 13.9 stops of range for a 4000 e⁻ full well. Gaps scale every frame count by the duty cycle.
 
 ## Export and compatibility
 
