@@ -68,7 +68,7 @@ The tradeoff above can be quantified. For a 60 s window, gapless, with 2 e⁻ of
 | 1 e⁻/s, city sky | 0.09 | 0.18 | 0.46 | 0.73 | 0.92 |
 | 0.3 e⁻/s, dark site | 0.06 | 0.11 | 0.29 | 0.53 | 0.80 |
 
-In deep shadows, 1 s frames reach about half the SNR of one long exposure and 4 s frames recover most of it, so the longest honored frame matters more than the frame count, and a verified 4 to 15 s frame is worth 1.2 to 2 times the shadow SNR of 1 s frames in city-sky and darker conditions, and little on lit surfaces. Stacking keeps log2(60 s / t) stops of highlight headroom over a single 60 s exposure and adds half a stop of dynamic range per doubling of the frame count: with 60 frames that is 5.9 stops of headroom and 13.9 stops of range for a 4000 e⁻ full well. Gaps scale every frame count by the duty cycle.
+In deep shadows, 1 s frames reach about half the SNR of one long exposure and 4 s frames recover most of it. The longest honored frame therefore matters more than the frame count: a verified 4 to 15 s frame is worth 1.2 to 2 times the shadow SNR of 1 s frames in city-sky and darker conditions, while on lit surfaces it adds little. Stacking keeps log2(60 s / t) stops of highlight headroom over a single 60 s exposure and adds half a stop of dynamic range per doubling of the frame count: with 60 frames that is 5.9 stops of headroom and 13.9 stops of range for a 4000 e⁻ full well. Gaps scale every frame count by the duty cycle.
 
 ## Export and compatibility
 
