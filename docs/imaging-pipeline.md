@@ -27,7 +27,32 @@ For Night HDR, accumulate a mean and confidence statistics per exposure group. M
 
 For Long Exposure, integrate the scene over time using an exposure-weighted average of accepted exposure-normalized frames. Apply stable brightness rendering after integration. Moving subjects in this mode provide the intended blur. For Light Trails, compare each frame to a stable background and accumulate bright transient contributions with a maximum or lighten combine. Use a threshold above the measured noise floor, and preserve color by preferring the selected bright contribution over independent maxima of unrelated RGB channels. Record accepted coverage for both modes.
 
-Keep CPU processing deterministic with representative desktop fixtures and a bounded frame pool on the phone. Process and drop frames explicitly when the queue fills. Never keep a whole burst of full-resolution buffers in memory. A single 12 MP RAW16 frame costs roughly 24 MB before row padding, and one float RGB buffer at that resolution costs roughly 144 MB. Use a preview pyramid, compact bracket sums, tiling or disk spill as appropriate, and measure peak memory and throughput with the real capture streams. Consider GPU acceleration only when measured throughput or latency misses the handset budget. Keep CPU/GPU comparisons against the same reference cases.
+Keep CPU processing deterministic with representative desktop fixtures and a bounded frame pool on the phone. Process and drop frames explicitly when the queue fills. Never keep a whole burst of full-resolution buffers in memory. Use a preview pyramid, compact bracket sums and tiling as appropriate, and measure peak memory and throughput with the real capture streams. Consider GPU acceleration only when measured throughput or latency misses the handset budget. Keep CPU/GPU comparisons against the same reference cases.
+
+### Memory and throughput budget
+
+Size the budget for the RAW mode the handset actually delivers, not for 12 MP. Many Huawei main sensors are 40 to 50 MP with binned modes near 12.5 MP, and on a 2018 [P20 Pro](https://github.com/KillerInk/FreeDcam/blob/master/Camera1Parameters/huawei_p20pro.txt) the only RAW stream was a 7296×5472 vendor stream. The table assumes:
+
+- RAW16 at 2 bytes per sample, and four ImageReader buffers, one owned copy and one reference frame during capture.
+- Two exposure groups with accumulators of 8 bytes per sample (float sum and sum of squares) or 6 bytes (float sum and 16-bit count).
+- Float RGB at 12 bytes per pixel. Ultra HDR encoder inputs as half-float RGBA plus RGBA8888 (12 bytes per pixel), or as P010 plus 8-bit YUV 4:2:0 (4.5 bytes per pixel).
+- Accumulation traffic of about 18 bytes per pixel per frame: read each RAW sample, then read and write the 8-byte accumulators.
+- Megabytes of 10^6 bytes. Row padding, HAL buffers and the rest of the app are extra.
+
+| RAW mode | RAW16 frame | Capture peak | Float RGB | Encoder inputs | Accumulation traffic at 1, 4, 10 fps | 60 s of RAW at 1 fps |
+| --- | --- | --- | --- | --- | --- | --- |
+| 12.6 MP, 4096×3072 | 25 MB | 302–352 MB | 151 MB | 151 MB, or 57 MB as P010 | 0.23, 0.9, 2.3 GB/s | 1.5 GB |
+| 39.9 MP, 7296×5472 | 80 MB | 958–1,118 MB | 479 MB | 479 MB, or 180 MB as P010 | 0.72, 2.9, 7.2 GB/s | 4.8 GB |
+| 50.3 MP, 8192×6144 | 101 MB | 1,208–1,409 MB | 604 MB | 604 MB, or 226 MB as P010 | 0.91, 3.6, 9.1 GB/s | 6.0 GB |
+
+Consequences for the design:
+
+- A whole-frame render that holds the accumulators, float RGB and half-float encoder inputs at once needs about 1.4 to 1.6 GB at 40 MP and 1.8 to 2.0 GB at 50 MP, against 0.45 to 0.5 GB at 12.6 MP. At 40 to 50 MP, use a binned mode when the probe shows that it delivers real RAW. Otherwise accumulate and render in tiles or bands, release accumulators as the render consumes them, and pass P010 and YUV inputs to the encoder.
+- Android's `ByteBuffer.allocateDirect` allocates a non-movable array on the Java heap ([DirectByteBuffer](https://android.googlesource.com/platform/libcore/+/refs/heads/main/ojluni/src/main/java/java/nio/DirectByteBuffer.java)), so Kotlin arrays and direct buffers both count against the per-app limit from `ActivityManager.getMemoryClass()` or `getLargeMemoryClass()`. Full-resolution accumulators for 40 to 50 MP therefore need native allocation in the C++ core from the first on-device merge, not only once profiling shows a speed problem. Record both memory classes, plus `MemoryInfo.totalMem` and `availMem` with the camera open, in the probe report.
+- Disk spill is not a general fallback: 60 s of RAW at 1 fps is 1.5 to 6.0 GB.
+- Fix the memory budget before a run, starting at half of `availMem` measured with the camera open, and fail runs that exceed it.
+
+The smallest decisive handset experiment runs a 60 s repeating capture at the probe's chosen RAW size and the cadence a mode needs. It copies each frame into native memory and updates two accumulator sets in a native loop. Measure processing time per frame, peak PSS, Java heap use, dropped frames and thermal status. Processing time above the frame interval means a binned mode, a lower cadence, or a GPU path. Peak PSS above the budget means tiles or a binned mode. Dropped frames at an unchanged processing time point to the camera stream rather than the processor.
 
 ## Export and compatibility
 
