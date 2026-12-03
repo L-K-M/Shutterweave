@@ -8,7 +8,7 @@ The first release aims to offer three modes:
 
 | Mode | User result | Required camera behavior |
 | --- | --- | --- |
-| Night HDR | One photo with detail in both lit signs and dark surroundings | At least two reproducible exposure levels. Prefer RAW, with processed HDR conditional on measured response. |
+| Night HDR | One photo with detail in both lit signs and dark surroundings | A verified recipe that preserves highlight detail and improves shadows. Prefer a highlight-safe RAW stack. Use brackets when they add a measured benefit, with processed brackets conditional on measured response. |
 | Long Exposure | Smooth motion from water, clouds, or traffic | Repeated frames with measured timing. Show actual light-collection time. |
 | Light Trails | Bright moving lights drawn across a stable scene | A stream with enough temporal coverage to avoid visible breaks in the target scene. |
 
@@ -39,12 +39,12 @@ Keep the standard Camera2 path as the default. The optional Huawei adapter is an
 | 4. HDR delivery | Add Ultra HDR gain-map encoding and compare actual output on SDR and compatible HDR displays. | A real bracketed scene retains dark and bright details. The same JPEG opens as SDR in the Huawei gallery or another SDR viewer and shows gain-map reconstruction in a compatible HDR viewer. |
 | 5. Device portability | Re-run the protocol and normal capture flow on at least one other Android phone when available. Fill gaps in support states and preview/session fallback. | The standard adapter selects the tested configuration without a vendor override. Record capture and export differences and publish a compatibility entry for each validated handset. |
 
-Start with milestones 0 and 1. If manually controlled RAW works, use it for Night HDR. If verified manual control works only with processed frames, require a useful, stable response before enabling processed brackets, and document the lost shadow detail. If exposure levels cannot be reproduced, prioritize Long Exposure and Light Trails as permitted by cadence. Treat true minute-long single shots as a research option.
+Start with milestones 0 and 1. Test a highlight-safe short RAW stack first when that path works. Qualify a bracket only with distinct reproducible exposure levels and a benefit against the matched-budget stack. If verified control works only with processed frames, require useful, stable response before enabling processed brackets. If no Night HDR recipe passes, prioritize Long Exposure and Light Trails as permitted by cadence. Treat true minute-long single shots as a research option.
 
 ## Release criteria on the Huawei
 
 - Capture at least a steady city scene with bright signage, a dark stationary scene, and moving car lights or water. Compare against a short frame, a long frame, the unbracketed stack, and Huawei stock modes where applicable.
-- For an HDR-capable profile, the final output retains a highlight clipped in the long-only stack and improves measurable shadow noise relative to the short frame at matched rendering. Inspect registration, color, moving subjects, hot pixels, and transition artifacts at full size.
+- For an HDR-capable profile, the final output preserves a highlight edge lost by the long-only control and improves shadow noise over a single highlight-safe frame. A bracketed recipe must also clear the matched-budget short-only stack comparison in the [pipeline checks](imaging-pipeline.md#reference-fixtures-and-checks). Inspect registration, color, moving subjects, hot pixels, and transition artifacts at full size.
 - For creative modes, verify that trails remain visually continuous at the intended subject speed and that Long Exposure retains appropriate brightness. Record the timing and use a reproducible moving-light scene when comparing capture strategies.
 - Test permission denial and revocation, backgrounding, repeated runs, low storage, high temperature, capture failure and stop during a long frame. The app should give an actionable status and recover cleanly once the camera is available again.
 - Keep the first release offline and foreground-only. Keep the display awake during capture, release resources when leaving, and export diagnostic images or reports only with a user action.
