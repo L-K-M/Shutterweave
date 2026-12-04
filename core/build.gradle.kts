@@ -9,3 +9,10 @@ tasks.register<JavaExec>("runFixtures") {
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("org.shutterweave.core.FixtureRunnerKt")
 }
+
+tasks.register<JavaExec>("replaySample") {
+    group = "verification"
+    description = "Replay packed YUV sample: --args='sample.zip width height cropLeft cropTop FULL|LIMITED output.ppm'"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("org.shutterweave.core.SampleReplayKt")
+}
