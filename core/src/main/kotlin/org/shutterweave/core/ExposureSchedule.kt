@@ -14,3 +14,14 @@ fun exposureLadder(minNs: Long, maxNs: Long, startNs: Long, iso: Int, repeats: I
     }
     return requests
 }
+
+/** Sequential alternating and blocked settings, with explicitly marked settling frames. */
+fun exposureSwitchSchedule(shortNs:Long,longNs:Long,iso:Int):List<ExposureRequest> {
+    require(shortNs>0 && longNs>shortNs && longNs<=30_000_000_000L && iso>0)
+    val requests=mutableListOf<ExposureRequest>()
+    repeat(4) { i -> requests.add(ExposureRequest("alternate-$i-short",shortNs,iso,false)); requests.add(ExposureRequest("alternate-$i-long",longNs,iso,false)) }
+    for ((name,value) in listOf("short" to shortNs,"long" to longNs,"short-return" to shortNs)) repeat(4) { i ->
+        requests.add(ExposureRequest("block-$name-$i",value,iso,i==0))
+    }
+    return requests
+}
