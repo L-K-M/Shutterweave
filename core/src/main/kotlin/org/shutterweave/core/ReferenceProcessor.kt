@@ -60,13 +60,13 @@ fun fuseBrackets(reference: LinearFrame, brackets: List<LinearFrame>, confidence
             }
             continue
         }
-        var total = 0.0; val sums = DoubleArray(3)
+        var total = 0.0; var r = 0.0; var g = 0.0; var b = 0.0
         for (i in brackets.indices) {
             val f = brackets[i]; val w = confidence[i][p]
             if (!f.valid[p] || !w.isFinite() || w <= 0 || (0..2).any { !f.rgb[p * 3 + it].isFinite() }) continue
-            total += w; for (c in 0..2) sums[c] += f.rgb[p * 3 + c] * w
+            total += w; r += f.rgb[p * 3] * w; g += f.rgb[p * 3 + 1] * w; b += f.rgb[p * 3 + 2] * w
         }
-        if (total > 0) { valid[p] = true; for (c in 0..2) out[p * 3 + c] = (sums[c] / total).toFloat() }
+        if (total > 0) { valid[p] = true; out[p*3]=(r/total).toFloat(); out[p*3+1]=(g/total).toFloat(); out[p*3+2]=(b/total).toFloat() }
     }
     return LinearFrame(reference.width, reference.height, out, valid)
 }

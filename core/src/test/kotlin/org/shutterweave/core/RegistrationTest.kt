@@ -14,5 +14,7 @@ class RegistrationTest {
     @Test fun insufficientSupportIsRejected() {
         val frame=LinearFrame(1,1,floatArrayOf(0f,0f,0f),booleanArrayOf(false))
         assertNull(estimateTranslation(frame,frame,0,1f,1))
+        val flat=LinearFrame(2,2,FloatArray(12){.5f},BooleanArray(4){true})
+        assertNull(estimateTranslation(flat,flat,1,1f,1))
     }
 }

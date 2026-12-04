@@ -6,7 +6,14 @@ import kotlin.math.abs
 data class Translation(val dx: Int, val dy: Int, val error: Double, val samples: Int)
 fun estimateTranslation(reference: LinearFrame, candidate: LinearFrame, radius: Int, residualCap: Float, minSamples: Int): Translation? {
     require(reference.width==candidate.width && reference.height==candidate.height && radius in 0..32 && residualCap.isFinite() && residualCap>0 && minSamples>0)
-    var best: Translation?=null
+    var minimum=Double.POSITIVE_INFINITY; var maximum=Double.NEGATIVE_INFINITY
+    for (p in reference.valid.indices) if (reference.valid[p]) {
+        val r=reference.rgb[p*3]; val g=reference.rgb[p*3+1]; val b=reference.rgb[p*3+2]
+        if (r.isFinite() && g.isFinite() && b.isFinite()) { val luminance=.2126*r+.7152*g+.0722*b; minimum=minOf(minimum,luminance); maximum=maxOf(maximum,luminance) }
+    }
+    // A flat image cannot establish a translation even if every candidate matches perfectly.
+    if (maximum-minimum < .01) return null
+    var best: Translation?=null; var secondBest=Double.POSITIVE_INFINITY
     for (dy in -radius..radius) for (dx in -radius..radius) {
         var error=0.0; var count=0
         for (y in 0 until reference.height) for (x in 0 until reference.width) {
@@ -21,9 +28,11 @@ fun estimateTranslation(reference: LinearFrame, candidate: LinearFrame, radius: 
         if (count>=minSamples) {
             val mean=error/count
             val current=best
-            if (current==null || mean<current.error || (mean==current.error && abs(dx)+abs(dy)<abs(current.dx)+abs(current.dy))) best=Translation(dx,dy,mean,count)
+            if (current==null || mean<current.error) { secondBest=current?.error ?: Double.POSITIVE_INFINITY; best=Translation(dx,dy,mean,count) }
+            else secondBest=minOf(secondBest,mean)
         }
     }
+    if (best != null && secondBest - best.error <= 1e-7) return null
     return best
 }
 fun translate(frame: LinearFrame, shift: Translation): LinearFrame {
