@@ -16,3 +16,10 @@ tasks.register<JavaExec>("replaySample") {
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("org.shutterweave.core.SampleReplayKt")
 }
+
+tasks.register<JavaExec>("replayRawSample") {
+    group = "verification"
+    description = "Replay a packed RAW sample using explicit CFA and calibration assumptions"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("org.shutterweave.core.RawSampleReplayKt")
+}

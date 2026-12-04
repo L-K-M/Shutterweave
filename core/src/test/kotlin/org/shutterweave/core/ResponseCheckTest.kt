@@ -13,3 +13,13 @@ class ResponseCheckTest {
         assertFalse(checkRawResponse(short,inconsistent).passed)
     }
 }
+
+class ProcessedResponseCheckTest {
+    @Test fun rejectsSceneDependentOrNonOverlappingResponse() {
+        val stable=listOf(ProcessedPatch(.1,.101,.102),ProcessedPatch(.15,.151,.149),ProcessedPatch(.22,.221,.22))
+        assertTrue(checkProcessedResponse(stable).passed)
+        assertFalse(checkProcessedResponse(stable.map { it.copy(contextChanged=it.short*1.2) }).passed)
+        assertFalse(checkProcessedResponse(stable.map { it.copy(long=it.short*1.2) }).passed)
+        assertFalse(checkProcessedResponse(stable.map { it.copy(short=.1,long=.1,contextChanged=.1) }).passed)
+    }
+}
