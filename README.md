@@ -2,7 +2,7 @@
 
 Shutterweave is an in-progress offline Android camera. This initial build provides a rear-camera preview and preliminary still/repeating delivery probe only. The diagnostic screen also offers unqualified creative YUV trials and test JPEG export. Release photographic modes and device qualification are not yet implemented.
 
-Requires JDK 21, Android SDK platform 36 and build tools, and network access for the pinned Gradle dependencies. Set `ANDROID_HOME` to the SDK directory.
+Requires JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and network access for the pinned Gradle dependencies. Set `ANDROID_HOME` to the SDK directory.
 
 ```sh
 ./gradlew clean assembleDebug test lint :core:runFixtures
@@ -24,3 +24,15 @@ Replace the dimensions and crop origin with the sample's values. This diagnostic
 The diagnostic trials use an assumed BT.601 limited-range transform and label integration unverified. To test an average or trails trial, select the corresponding checkbox, choose YUV repeating, set the window, run, then save the experimental result. These trials do not qualify a mode.
 
 The optional host Ultra HDR smoke test requires CMake, Python, and libjpeg-turbo's `cjpeg`/`djpeg`. Check out libultrahdr v2.0.2 at the revision in the script, then run `tools/ultrahdr-smoke.sh /path/to/libultrahdr /path/to/output-dir`. It does not enable Ultra HDR in the app.
+
+The processed HDR ladder trial is also experimental: enable manual exposure, select the HDR checkbox and YUV exposure ladder, and run. It uses reported settings and an assumed processed transfer, and may reject the sequence if it cannot register the brackets. It does not qualify HDR or verify physical shutter duration.
+
+A retained RAW16 sample can be replayed using explicit, independently verified assumptions:
+
+```sh
+./gradlew :core:replayRawSample --args='sample.zip 160 120 0 0 RGGB 0.01 1.0 64 1023 LE output.pfm'
+```
+
+Replace every geometry, CFA, exposure, gain, dark level, white level, and byte-order value with the sample's validated values. The command emits a linear PFM and a validity mask; it does not qualify the calibration.
+
+The APK packages pinned libultrahdr and libjpeg-turbo builds for arm64-v8a, armeabi-v7a, x86, and x86_64. See [third-party build notes](third_party/libultrahdr/README.md) and the bundled notices. This software is based in part on the work of the Independent JPEG Group. Ultra HDR remains experimental until independent file and display tests pass.
