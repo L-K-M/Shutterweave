@@ -9,7 +9,7 @@ Requires JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and n
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Launch Shutterweave, grant camera access, and use Diagnostics for the preliminary inventory. For the handset protocol and planned acceptance gates see [device validation](docs/device-validation.md), [imaging pipeline](docs/imaging-pipeline.md), and [implementation plan](docs/implementation-plan.md). Current evidence and remaining work are in [validation](docs/validation-record.md).
+Launch Shutterweave, grant camera access, and use Diagnostics for the preliminary inventory. For the handset protocol and planned acceptance gates see [device validation](docs/device-validation.md), [imaging pipeline](docs/imaging-pipeline.md), and [implementation plan](docs/implementation-plan.md). Current evidence and remaining work are in [validation](docs/validation-record.md); follow the [handset runbook](docs/handset-runbook.md) when a phone is available.
 
 See [LICENSE](LICENSE).
 
