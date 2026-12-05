@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(shutterweave_hdr LANGUAGES CXX)
+add_library(shutterweave_hdr SHARED hdr_jni.cpp)
+target_compile_features(shutterweave_hdr PRIVATE cxx_std_17)
+target_include_directories(shutterweave_hdr PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/libultrahdr")
+target_link_libraries(shutterweave_hdr PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libuhdr.so")

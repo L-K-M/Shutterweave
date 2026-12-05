@@ -1,0 +1,4 @@
+932718415aae71c408c33c2bc6bac3412937df7d6e50dd935227d59053d4319e  app/src/main/jniLibs/arm64-v8a/libuhdr.so
+91d9a54b1ede75cfb9c71ea890e472d48c0c7d553ff3de216832438f52cc8417  app/src/main/jniLibs/armeabi-v7a/libuhdr.so
+e084868bfa420092f36704093e19314e5f6ca9e863275f56b4e062680844e013  app/src/main/jniLibs/x86/libuhdr.so
+8da33ab060080d7ce00216d98aa0c0de13dcea0c85af5d93b7e978e39f917d83  app/src/main/jniLibs/x86_64/libuhdr.so
