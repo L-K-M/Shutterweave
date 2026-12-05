@@ -41,6 +41,11 @@ class OnlineBrackets(private val width: Int, private val height: Int, private va
         StackRecipe.LONG_ONLY -> longCount > 0
     }
 
+    fun meter(shortNs: Long, longNs: Long): BracketPlan? {
+        if (shortCount==0) return null
+        return meterBracketPair(shortStack.mean(), if (longCount>0) longStack.mean() else null, shortNs, longNs)
+    }
+
     fun preview(): ByteArray = renderSdr(if (shortCount > 0) shortStack.mean() else longStack.mean())
 
     fun finish(shortVariance: Double, longVariance: Double, motionThreshold: Float): HdrIntents {
@@ -73,7 +78,7 @@ class OnlineBrackets(private val width: Int, private val height: Int, private va
 fun calibrateBayerQuads(
     width: Int, height: Int, originX: Int, originY: Int, codes: ShortArray,
     cfa: IntArray, dark: FloatArray, white: Int, scale: Double, referenceRange: Double = white - dark.average(),
-    saturation: IntArray? = null
+    saturation: IntArray? = null, siteGains: FloatArray? = null, matrix: FloatArray? = null
 ): LinearFrame {
     val count = Math.multiplyExact(width, height)
     require(width > 0 && height > 0 && codes.size == Math.multiplyExact(count, 4))
@@ -82,6 +87,8 @@ fun calibrateBayerQuads(
     require(referenceRange.isFinite() && referenceRange > 0)
     require(scale.isFinite() && scale > 0 && scale <= 16)
     require(saturation == null || saturation.size == 4 && saturation.all { it in 1..65536 })
+    require(siteGains == null || siteGains.size == 4 && siteGains.all { it.isFinite() && it > 0f })
+    require(matrix == null || matrix.size == 9 && matrix.all { it.isFinite() })
     val sites = IntArray(4) { q -> (((originY + q / 2) and 1) * 2 + ((originX + q % 2) and 1)) }
     val rgb = FloatArray(count * 3)
     val valid = BooleanArray(count)
@@ -96,7 +103,18 @@ fun calibrateBayerQuads(
             } else {
                 val channel = cfa[sites[q]]
                 val divisor = if (channel == 1) 2.0 else 1.0
-                rgb[p * 3 + channel] += ((code - pedestal) / referenceRange * scale / divisor).toFloat()
+                val gain = siteGains?.get(sites[q]) ?: 1f
+                rgb[p * 3 + channel] += ((code - pedestal) / referenceRange * scale * gain / divisor).toFloat()
+            }
+        }
+        if (unclipped && matrix != null) {
+            val index=p*3
+            val r=rgb[index]
+            val g=rgb[index+1]
+            val b=rgb[index+2]
+            for (channel in 0..2) {
+                val row=channel*3
+                rgb[index+channel]=matrix[row]*r+matrix[row+1]*g+matrix[row+2]*b
             }
         }
         valid[p] = unclipped

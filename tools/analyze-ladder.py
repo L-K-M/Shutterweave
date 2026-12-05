@@ -16,8 +16,10 @@ STREAM_FIELDS = ("model", "firmwareDigest", "camera", "format", "width", "height
 def validate_reports(light, dark):
     if any(light.get(key) != dark.get(key) for key in STREAM_FIELDS):
         raise ValueError("Light and dark runs must use the same camera, size, preview and CFA")
+    if light.get("pattern") != dark.get("pattern"):
+        raise ValueError("Use the same request pattern for light and covered-lens ladders")
     for report in (light, dark):
-        if report.get("schema") != 1 or report.get("format") != "RAW_SENSOR" or report.get("pattern") != "manual_ladder":
+        if report.get("schema") != 1 or report.get("format") != "RAW_SENSOR" or report.get("pattern") not in {"manual_ladder", "repeating_manual_ladder"}:
             raise ValueError("Expected version 1 manual RAW exposure ladder reports")
         if not report.get("configured") or not report.get("pairedDelivery"):
             raise ValueError("Both ladders must configure and deliver matched frames")

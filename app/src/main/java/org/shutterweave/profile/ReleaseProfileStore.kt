@@ -13,22 +13,63 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 
+data class RawCandidate(
+    val key: ProfileKey,
+    val levels: List<RawLevel>,
+    val witnesses: List<ExposureWitness>,
+    val calibrationDigest: String
+) {
+    fun matches(current: ProfileKey): Boolean {
+        fun canonicalPattern(pattern: String) = pattern.substringBefore(":physical=")
+            .replace(":SHORT_ONLY:", ":BRACKETED:").replace(":LONG_ONLY:", ":BRACKETED:")
+        return current == key.copy(requestPattern = current.requestPattern) &&
+            canonicalPattern(current.requestPattern) == canonicalPattern(key.requestPattern)
+    }
+}
+
 /** Imports the owner's measured acceptance record. Profiles are local to the exact camera and firmware. */
 class ReleaseProfileStore(private val context: Context) {
     fun load(mode: CaptureMode): ReleaseEvidence? = runCatching {
         file(mode).openRead().use { input -> parse(readDocument(input)).also {
             require(it.mode == mode && matchesDevice(it.key))
             require(it.evaluate().state == QualificationState.QUALIFIED)
+            if (it.key.format == "RAW_SENSOR") {
+                val calibration = loadRawCandidate()
+                require(calibration != null && ":cal=${calibration.calibrationDigest}:physical=" in it.key.requestPattern)
+            }
         } }
     }.getOrNull()
 
-    fun importRecord(input: InputStream): ReleaseEvidence {
+    fun loadRawCandidate(): RawCandidate? = runCatching {
+        rawFile().openRead().use { parseRawCandidate(JSONObject(readDocument(it).toString(Charsets.UTF_8))) }
+            .takeIf { matchesDevice(it.key) }
+    }.getOrNull()
+
+    fun importDocument(input: InputStream): String {
         val bytes = readDocument(input)
+        val json = JSONObject(bytes.toString(Charsets.UTF_8))
+        if (json.optString("kind") == "raw-calibration") {
+            val candidate = parseRawCandidate(json)
+            require(matchesDevice(candidate.key)) { "This calibration belongs to a different camera or firmware" }
+            write(rawFile(),bytes)
+            return "RAW calibration installed. Repeat Night HDR trials with these calibrated levels."
+        }
         val evidence = parse(bytes)
         require(matchesDevice(evidence.key)) { "This acceptance record belongs to a different camera or firmware" }
         val result = evidence.evaluate()
         require(result.state == QualificationState.QUALIFIED) { result.reason }
-        val file = file(evidence.mode)
+        if (evidence.key.format == "RAW_SENSOR") {
+            val candidate = loadRawCandidate()
+            require(candidate != null && ":cal=${candidate.calibrationDigest}:physical=" in evidence.key.requestPattern &&
+                candidate.levels == evidence.rawLevels && candidate.witnesses == evidence.witnesses) {
+                "Use the same RAW calibration and timing observed in the acceptance captures"
+            }
+        }
+        write(file(evidence.mode),bytes)
+        return "Acceptance record installed for ${evidence.mode.name.lowercase().replace('_',' ')}."
+    }
+
+    private fun write(file: AtomicFile, bytes: ByteArray) {
         val directory = checkNotNull(file.baseFile.parentFile)
         check(directory.isDirectory || directory.mkdirs()) { "Could not create the local profile directory" }
         val stream = file.startWrite()
@@ -39,8 +80,9 @@ class ReleaseProfileStore(private val context: Context) {
             file.failWrite(stream)
             throw e
         }
-        return evidence
     }
+
+    private fun rawFile() = AtomicFile(File(context.filesDir, "acceptance-v1/raw-calibration.json"))
 
     private fun matchesDevice(key: ProfileKey): Boolean {
         val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -99,20 +141,12 @@ class ReleaseProfileStore(private val context: Context) {
                     it.getJSONArray("shadowNoiseRatios").mapValues { array, index -> array.getDouble(index) },
                     it.optBoolean("shortOnlyMeetsGoal"))
             }
-            val witnesses = json.optJSONArray("shutterWitnesses").mapValues { array, index ->
-                val w = array.getJSONObject(index)
-                ExposureWitness(w.getLong("reportedNs"), w.getLong("effectiveNs"), w.getLong("uncertaintyNs"))
-            }
+            val witnesses = witnesses(json)
             val response = scene.optJSONArray("processedResponse").mapValues { array, index ->
                 val p = array.getJSONObject(index)
                 ProcessedPatch(p.getDouble("short"), p.getDouble("long"), p.getDouble("contextChanged"))
             }
-            val rawLevels = json.optJSONArray("rawLevels").mapValues { array, index ->
-                val level = array.getJSONObject(index)
-                RawLevel(level.getLong("reportedNs"), level.getInt("iso"),
-                    level.getJSONArray("darkCodes").mapValues { a, i -> a.getDouble(i).toFloat() },
-                    level.getJSONArray("saturationCodes").mapValues { a, i -> a.getInt(i) })
-            }
+            val rawLevels = rawLevels(json)
             return ReleaseEvidence(
                 key(json.getJSONObject("profileIdentity")), CaptureMode.valueOf(json.getString("mode")),
                 AcceptanceLimits(limits.getInt("minimumFrames"), limits.getDouble("maximumDropFraction"),
@@ -123,6 +157,35 @@ class ReleaseProfileStore(private val context: Context) {
                 scene.optBoolean("longExposureScenePassed"), trail, hdr, scene.optBoolean("rawCalibrationPassed"),
                 response, json.optBoolean("ultraHdrFileAndDisplayPassed"), rawLevels
             )
+        }
+
+        private fun witnesses(json: JSONObject) = json.optJSONArray("shutterWitnesses").mapValues { array, index ->
+            val w = array.getJSONObject(index)
+            ExposureWitness(w.getLong("reportedNs"), w.getLong("effectiveNs"), w.getLong("uncertaintyNs"))
+        }
+
+        private fun rawLevels(json: JSONObject) = json.optJSONArray("rawLevels").mapValues { array, index ->
+            val level = array.getJSONObject(index)
+            RawLevel(level.getLong("reportedNs"), level.getInt("iso"),
+                level.getJSONArray("darkCodes").mapValues { a, i -> a.getDouble(i).toFloat() },
+                level.getJSONArray("saturationCodes").mapValues { a, i -> a.getInt(i) })
+        }
+
+        private fun parseRawCandidate(json: JSONObject): RawCandidate {
+            require(json.getInt("schema") == 1)
+            val key = key(json.getJSONObject("profileIdentity"))
+            val levels = rawLevels(json)
+            val witnesses = witnesses(json)
+            require(key.format == "RAW_SENSOR" && key.requestPattern.startsWith("photo-v1:NIGHT_HDR:") &&
+                ":cal=" !in key.requestPattern && key.requestPattern.contains(":physical=") &&
+                !key.requestPattern.endsWith(":physical=mixed"))
+            require(levels.isNotEmpty() && levels.all { it.valid() } && levels.map { it.reportedNs }.distinct().size == levels.size)
+            require(witnesses.map { it.reportedNs }.toSet() == levels.map { it.reportedNs }.toSet() &&
+                witnesses.map { it.reportedNs }.distinct().size == witnesses.size && witnesses.all { it.consistent() })
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest((levels.toString() + witnesses.toString()).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            return RawCandidate(key, levels, witnesses, digest)
         }
 
         private fun <T> JSONArray?.mapValues(transform: (JSONArray, Int) -> T): List<T> {

@@ -6,7 +6,7 @@ import android.hardware.camera2.TotalCaptureResult
 import org.shutterweave.camera.RawQuads
 import org.shutterweave.core.OnlineBrackets
 import org.shutterweave.core.StackRecipe
-import org.shutterweave.core.ReleaseEvidence
+import org.shutterweave.core.RawLevel
 import org.shutterweave.core.calibrateBayerQuads
 
 /** RAW trial. Uses the camera's reported pedestal and fixed white reference. */
@@ -17,7 +17,7 @@ class RawHdrTrial(
     private val longNs: Long,
     private val iso: Int,
     private val recipe: StackRecipe,
-    private val evidence: ReleaseEvidence?
+    private val measuredLevels: List<RawLevel>
 ) {
     private val cfa = when (characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
         CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> intArrayOf(0, 1, 1, 2)
@@ -39,6 +39,9 @@ class RawHdrTrial(
     private val step = initial.step
     private val stack = OnlineBrackets(width, height, recipe)
     private var referenceExposure: Long? = null
+    private var whiteBalance: FloatArray? = null
+    private var colorMatrix: FloatArray? = null
+    private var colorInitialized = false
     val shortCount get() = stack.shortCount
     val longCount get() = stack.longCount
     val rejected get() = stack.registrationRejected
@@ -53,9 +56,25 @@ class RawHdrTrial(
         val effective = verifiedNs ?: exposure
         if (referenceExposure == null && requestedNs == shortNs) referenceExposure = effective
         val reference = referenceExposure ?: if (recipe == StackRecipe.LONG_ONLY) shortNs else return
+        if (!colorInitialized) {
+            val gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS)
+            val transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)
+            if (gains != null && transform != null) {
+                whiteBalance = FloatArray(4) { site ->
+                    when (cfa[site]) {
+                        0 -> gains.red
+                        2 -> gains.blue
+                        else -> if (site < 2) gains.greenEven else gains.greenOdd
+                    }
+                }
+                colorMatrix = FloatArray(9) { index -> transform.getElement(index % 3, index / 3).toFloat() }
+            }
+            check(measuredLevels.isEmpty() || whiteBalance != null) { "RAW color transform unavailable for measured capture" }
+            colorInitialized = true
+        }
         val white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: staticWhite
-        val measured = evidence?.let {
-            checkNotNull(it.rawLevels.singleOrNull { level -> level.reportedNs == exposure && level.iso == appliedIso }) {
+        val measured = measuredLevels.takeIf { it.isNotEmpty() }?.let {
+            checkNotNull(it.singleOrNull { level -> level.reportedNs == exposure && level.iso == appliedIso }) {
                 "RAW exposure and gain lack matched dark calibration"
             }
         }
@@ -64,12 +83,13 @@ class RawHdrTrial(
         val referenceRange = maxOf(1.0, staticWhite - (staticBlack ?: FloatArray(4)).average())
         val frame = calibrateBayerQuads(
             width, height, left, top, quads.codes, cfa, dark, white,
-            reference.toDouble() / effective, referenceRange, measured?.saturationCodes?.toIntArray()
+            reference.toDouble() / effective, referenceRange, measured?.saturationCodes?.toIntArray(), whiteBalance, colorMatrix
         )
         stack.add(frame, requestedNs == longNs)
     }
 
     fun hasRequiredFrames() = stack.hasRequiredFrames()
     fun preview() = stack.preview()
+    fun meter() = stack.meter(shortNs,longNs)
     fun finish() = stack.finish(1.0, (shortNs.toDouble() / longNs).let { it * it }, .08f)
 }

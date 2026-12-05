@@ -21,7 +21,10 @@ fun floatToHalf(value: Float): Short {
     if(remainder>0x1000 || (remainder==0x1000 && result and 1==1)) result++
     return minOf(result,0x7bff).toShort()
 }
-data class HdrIntents(val width:Int,val height:Int,val sdr:ByteArray,val rgbaHalf:ByteBuffer)
+data class HdrIntents @JvmOverloads constructor(
+    val width: Int, val height: Int, val sdr: ByteArray, val rgbaHalf: ByteBuffer,
+    val linearReference: LinearFrame? = null
+)
 fun makeHdrIntents(frame: LinearFrame, maxHeadroom: Float): HdrIntents {
     require(maxHeadroom.isFinite() && maxHeadroom>=1 && maxHeadroom<=49)
     val buffer=ByteBuffer.allocateDirect(Math.multiplyExact(frame.valid.size,8)).order(ByteOrder.LITTLE_ENDIAN)
@@ -75,5 +78,5 @@ fun gradeHdrPhoto(frame: LinearFrame): HdrIntents {
         rgba.putShort(floatToHalf(1f))
     }
     rgba.flip()
-    return HdrIntents(frame.width, frame.height, sdr, rgba)
+    return HdrIntents(frame.width, frame.height, sdr, rgba, frame)
 }

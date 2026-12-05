@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
                     .setTitle(MODES[modes.getSelectedItemPosition()])
                     .setMessage(measured == null ? reason : measured.evaluate().getReason())
                     .setPositiveButton("Diagnostics", (dialog,which) -> startActivity(new Intent(this,ProbeActivity.class)))
-                    .setNeutralButton("Import acceptance record", (dialog,which) -> openAcceptanceRecord())
+                    .setNeutralButton("Import validation record", (dialog,which) -> openAcceptanceRecord())
                     .setNegativeButton("Close",null).show();
         }); root.addView(modeStatus);
         Button permission=new Button(this); permission.setText("Grant camera access / retry"); permission.setOnClickListener(v -> requestCamera()); root.addView(permission);
@@ -113,12 +113,11 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             try (java.io.InputStream in = getContentResolver().openInputStream(source)) {
                 if (in == null) throw new java.io.IOException("Could not read the record");
-                ReleaseEvidence evidence = new ReleaseProfileStore(this).importRecord(in);
+                String message = new ReleaseProfileStore(this).importDocument(in);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    modes.setSelection(evidence.getMode().ordinal());
                     refreshQualification();
-                    status.setText("Acceptance record installed for " + MODES[evidence.getMode().ordinal()]);
+                    status.setText(message);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {

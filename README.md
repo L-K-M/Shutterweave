@@ -1,15 +1,32 @@
 # Shutterweave
 
-Shutterweave is an in-progress offline Android camera. This initial build provides a rear-camera preview and preliminary still/repeating delivery probe only. The diagnostic screen also offers unqualified creative YUV trials and test JPEG export. Release photographic modes and device qualification are not yet implemented.
+Shutterweave is an offline, foreground Android camera for tripod use. Choose Night HDR, Long Exposure, or Light Trails and a capture window up to 60 seconds. Unverified devices can take trial photographs and export diagnostic evidence. Modes become qualified per configuration after device and scene acceptance.
 
-Requires JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and network access for the pinned Gradle dependencies. Set `ANDROID_HOME` to the SDK directory.
+Build with JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and the pinned Gradle Wrapper. Set `ANDROID_HOME` to the SDK directory.
 
 ```sh
-./gradlew clean assembleDebug test lint :core:runFixtures
+tools/build.sh --clean
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Launch Shutterweave, grant camera access, and use Diagnostics for the preliminary inventory. For the handset protocol and planned acceptance gates see [device validation](docs/device-validation.md), [imaging pipeline](docs/imaging-pipeline.md), and [implementation plan](docs/implementation-plan.md). Current evidence and remaining work are in [validation](docs/validation-record.md); follow the [handset runbook](docs/handset-runbook.md) when a phone is available.
+The build script assembles the APK, runs unit tests and lint, and replays generated fixtures. Use `tools/build.sh` for an incremental equivalent.
+
+To prepare a local signed release, also install Android Build-Tools 36.0.0. Set `JAVA_HOME` to JDK 21 and use an existing release key. Provide the key password and store password through your environment or secret manager.
+
+```sh
+export SHUTTERWEAVE_KEYSTORE=/path/to/release.p12
+export SHUTTERWEAVE_KEY_ALIAS=release
+# Export SHUTTERWEAVE_STORE_PASSWORD and SHUTTERWEAVE_KEY_PASSWORD with your secret manager.
+tools/release.sh
+```
+
+The script verifies the signed APK and Android App Bundle and writes them and their checksums to `app/build/outputs/shutterweave-release/`. For a Huawei install use the APK. See the [Android signing reference](https://developer.android.com/build/building-cmdline#sign_cmdline) for the APK and AAB formats.
+
+To test an installed emulator, run `tools/smoke-emulator.py emulator-PORT` with the serial from `adb devices`. It exercises capture, early stop, SDR save, and reopening.
+
+Launch Shutterweave and grant Camera access. Tap the preview to focus and meter. Choose a mode and window, then open its capture screen. Press **Start capture**, **Stop capture** if you want a partial shot, and **Save SDR JPEG** when its result appears. Look in `Pictures/Shutterweave` or tap **View saved photo**.
+
+Use **Diagnostics and experimental trials** for camera inventory, stream tests and codec controls. Follow the [handset runbook](docs/handset-runbook.md), then package measured results using the [acceptance instructions](docs/acceptance-records.md). See the [validation record](docs/validation-record.md) for passed checks and pending physical tests.
 
 See [LICENSE](LICENSE).
 
@@ -21,9 +38,9 @@ For a retained YUV diagnostic sample, read its `layout.json` and replay it on th
 
 Replace the dimensions and crop origin with the sample's values. This diagnostic view is not a calibrated color or exposure result.
 
-The diagnostic trials use an assumed BT.601 limited-range transform and label integration unverified. To test an average or trails trial, select the corresponding checkbox, choose YUV repeating, set the window, run, then save the experimental result. These trials do not qualify a mode.
+The diagnostic trials use an assumed BT.601 limited-range transform and label integration unverified. To test an average or trails trial, choose the mode on the launcher and open the capture trial. The separate diagnostics processor can compare the no-copy and owned-copy paths. These trials do not qualify a mode.
 
-The optional host Ultra HDR smoke test requires CMake, Python, and libjpeg-turbo's `cjpeg`/`djpeg`. Check out libultrahdr v2.0.2 at the revision in the script, then run `tools/ultrahdr-smoke.sh /path/to/libultrahdr /path/to/output-dir`. It does not enable Ultra HDR in the app.
+The optional host Ultra HDR smoke test requires CMake, Python, and libjpeg-turbo's `cjpeg`/`djpeg`. Check out libultrahdr v2.0.2 at the revision in the script, then run `tools/ultrahdr-smoke.sh /path/to/libultrahdr /path/to/output-dir`. Use it before running viewer tests on the actual app output.
 
 The processed HDR ladder trial is also experimental: enable manual exposure, select the HDR checkbox and YUV exposure ladder, and run. It uses reported settings and an assumed processed transfer, and may reject the sequence if it cannot register the brackets. It does not qualify HDR or verify physical shutter duration.
 
@@ -37,4 +54,4 @@ Replace every geometry, CFA, exposure, gain, dark level, white level, and byte-o
 
 The APK packages pinned libultrahdr and libjpeg-turbo builds for arm64-v8a, armeabi-v7a, x86, and x86_64. See [third-party build notes](third_party/libultrahdr/README.md) and the bundled notices. This software is based in part on the work of the Independent JPEG Group. Ultra HDR remains experimental until independent file and display tests pass.
 
-Diagnostics can compare the documented baseline stream size with larger advertised sizes, run a manual or AE-compensation ladder, and run a sequential short/long switch test. Use **Fast drain only** for a no-pixel-copy delivery baseline; disable it to collect center-half patch summaries (and a nine-region grid for up to 256 ladder frames), retain a single matched sample, or run an experimental processor. Cover the lens and repeat at the relevant exposure and gain to collect dark samples. The moving-light witness form records independently measured blur, speed, uncertainty and predicted first-row gap in the report. Debug loss and slow-consumer switches deliberately inject failures and do not represent camera behavior.
+Diagnostics can compare the documented baseline stream size with larger advertised sizes, run a manual or AE-compensation ladder, and compare sequential and bounded burst exposure switches. Select a repeating ladder to measure switching while a real repeating request is active. Use **Fast drain only** for a no-pixel-copy delivery baseline; disable it to collect center-half patch summaries (and a nine-region grid for up to 256 ladder frames), retain a single matched sample, or run an experimental processor. Cover the lens and repeat at the relevant exposure and gain to collect dark samples. Compare the paired reports with `tools/analyze-ladder.py light.json dark.json`. The moving-light witness form records independently measured blur, speed, uncertainty and predicted first-row gap in the report. Debug loss and slow-consumer switches deliberately inject failures and do not represent camera behavior.
