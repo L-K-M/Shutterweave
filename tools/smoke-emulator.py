@@ -14,6 +14,33 @@ PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
 
 
+def verify_handset_compensation(report):
+    if report["pattern"] != "ae_ladder" or report["fastDrainOnly"]:
+        raise RuntimeError(f"AE ladder probe failed: {report['status']}")
+
+    blocks = {}
+    for frame in report["frames"]:
+        block, phase = frame["tag"].split(":")
+        blocks.setdefault(block, []).append((frame, phase))
+    if len(blocks) != 4:
+        raise RuntimeError(f"Expected four AE blocks, got {list(blocks)}")
+
+    steps = []
+    for block in blocks.values():
+        first = block[0][0]["timestampNs"]
+        step = block[0][0]["requestedAeCompensation"]
+        steps.append(step)
+        samples = [frame for frame, phase in block if phase == "sample"]
+        if len(samples) != 8 or any(
+                frame["timestampNs"] - first < 1_500_000_000
+                or frame["requestedAeCompensation"] != step
+                or len(frame.get("gridPatchSites", [])) != 9 for frame in samples):
+            raise RuntimeError(f"AE step {step} lacks eight spatial samples after settling")
+    base, low, high, returned = steps
+    if not low < base < high or returned != base:
+        raise RuntimeError(f"Unexpected AE step order: {steps}")
+
+
 class Smoke:
     def __init__(self, adb, serial):
         self.adb = [adb, "-s", serial]
@@ -69,10 +96,10 @@ class Smoke:
             self.click("SAVE SDR JPEG", completed)
             self.expect("SDR JPEG saved")
 
-    def handset_test(self):
-        self.call("install", "-r", "-g", str(APK))
-        self.call("shell", "am", "force-stop", PACKAGE)
-        self.call("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
+    def handset_test(self, package=PACKAGE, apk=APK):
+        self.call("install", "-r", "-g", str(apk))
+        self.call("shell", "am", "force-stop", package)
+        self.call("shell", "am", "start", "-n", f"{package}/ch.lkmc.shutterweave.MainActivity")
         self.click("RUN HANDSET TEST")
         nodes = self.expect("Handset test saved.")
         status = next(n.get("text") for n in nodes if "Handset test saved." in n.get("text", ""))
@@ -88,9 +115,7 @@ class Smoke:
             delivery, compensation = (json.loads(archive.read(file)) for file in expected)
         if delivery["pattern"] != "repeating" or not delivery["fastDrainOnly"] or delivery["matched"] < 2:
             raise RuntimeError(f"Repeating probe failed: {delivery['status']}")
-        if (compensation["pattern"] != "ae_ladder" or compensation["fastDrainOnly"]
-                or not any(frame.get("gridPatchSites") for frame in compensation["frames"])):
-            raise RuntimeError(f"AE ladder probe failed: {compensation['status']}")
+        verify_handset_compensation(compensation)
         print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs")
 
     def run(self):

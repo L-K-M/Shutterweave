@@ -20,6 +20,7 @@ import org.json.*;
 import java.nio.ByteBuffer;
 import ch.lkmc.shutterweave.core.TimestampPairer;
 import ch.lkmc.shutterweave.core.CaptureMode;
+import ch.lkmc.shutterweave.core.HandsetAeLadder;
 import ch.lkmc.shutterweave.core.StackRecipe;
 import ch.lkmc.shutterweave.core.TimedBrackets;
 import ch.lkmc.shutterweave.camera.RawQuads;
@@ -58,6 +59,7 @@ public final class ProbeActivity extends Activity {
     private boolean handsetTest, handsetStartRequested;
     // The camera worker owns the suite, including all intermediate reports.
     private HandsetStage handsetStage;
+    private HandsetAeLadder handsetAeLadder;
     private boolean handsetInterrupted;
     private final Map<String, String> handsetReports = new LinkedHashMap<>();
     private String handsetFileName;
@@ -420,7 +422,7 @@ public final class ProbeActivity extends Activity {
     }
 
     private void showHandsetProgress(String detail) {
-        show(handsetStage.label + "\n\nKeep the phone still and aimed at a scene with steady light.\n" + detail);
+        show(handsetStage.label + "\n\nKeep the phone still and aimed at a well-lit scene with steady light.\n" + detail);
     }
 
     private void saveHandsetReports() {
@@ -668,6 +670,7 @@ public final class ProbeActivity extends Activity {
         burstFrameCount=0;
         ladderSchedule=null;
         aeSchedule=null;
+        handsetAeLadder=null;
         try {
             report=new JSONObject(); report.put("schema",1); report.put("frames",new JSONArray()); report.put("format",format==ImageFormat.RAW_SENSOR?"RAW_SENSOR":"YUV_420_888"); report.put("pattern",requestPattern()); report.put("windowNs",windowNs);
             report.put("advertised",false);
@@ -716,8 +719,15 @@ public final class ProbeActivity extends Activity {
                 trial.recipe=recipe;
             } else if(aeLadder) {
                 if(!supportsCompensation || compRange==null || compRange.getLower().equals(compRange.getUpper())) { finishRun("AE compensation steps unavailable"); return; }
-                aeSchedule=new ArrayList<>(); int low=compRange.clamp(-3), high=compRange.clamp(3); int base=compRange.clamp(0);
-                int[] levels={base,low,high,base}; for(int level:levels) for(int i=0;i<5;i++) aeSchedule.add(level);
+                int low=compRange.clamp(-3), high=compRange.clamp(3), base=compRange.clamp(0);
+                if (handsetStage == HandsetStage.COMPENSATION) {
+                    handsetAeLadder = new HandsetAeLadder(base, low, high);
+                    report.put("aeMinimumSettlingNs", HandsetAeLadder.MIN_SETTLING_NS);
+                    report.put("aeSamplesPerStep", HandsetAeLadder.SAMPLES_PER_STEP);
+                } else {
+                    aeSchedule=new ArrayList<>();
+                    int[] levels={base,low,high,base}; for(int level:levels) for(int i=0;i<5;i++) aeSchedule.add(level);
+                }
             }
             if (texture != null && map != null) {
                 Size[] previewSizes=map.getOutputSizes(android.graphics.SurfaceTexture.class);
@@ -964,6 +974,9 @@ public final class ProbeActivity extends Activity {
                 int step=item.getExposureNs()==1 ? shortCompensation : longCompensation;
                 next=ladderRequest(null,step,item.getTag()+(item.getDiscardForSettling()?":settling":":sample"),
                         CameraDevice.TEMPLATE_STILL_CAPTURE);
+            } else if (handsetAeLadder != null) {
+                next = ladderRequest(null, handsetAeLadder.getCompensation(),
+                        handsetAeLadder.getRequestTag(), CameraDevice.TEMPLATE_STILL_CAPTURE);
             } else if (aeLadder) {
                 int index=ladderIndex++;
                 int step=aeSchedule.get(index);
@@ -1010,7 +1023,8 @@ public final class ProbeActivity extends Activity {
         session.captureBurst(requests,captureCallback,worker);
     }
 
-    private String reportTag(CaptureRequest request) {
+    private String reportTag(CaptureRequest request, long timestampNs) {
+        if (handsetAeLadder != null) return handsetAeLadder.record(timestampNs);
         String tag=String.valueOf(request.getTag());
         if (!repeatLadder) return tag;
         String block="repeating-block-"+repeatBlock;
@@ -1090,7 +1104,10 @@ public final class ProbeActivity extends Activity {
             }
         }
         double[] means=new double[4]; for(int i=0;i<4;i++) means[i]=siteCount[i]==0 ? 0 : (double)siteSum[i]/siteCount[i];
-        Sample sample=new Sample(SystemClock.elapsedRealtimeNanos(),count==0?0:(double)sum/count,means,row,pixel,c); sample.imageWidth=image.getWidth(); sample.imageHeight=image.getHeight(); sample.patchSites=patchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR); if(ladder && !timedShot && pairs<256) sample.gridPatchSites=gridPatchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR); sample.rotation=(sensorDegrees-displayDegrees+360)%360; return sample;
+        Sample sample=new Sample(SystemClock.elapsedRealtimeNanos(),count==0?0:(double)sum/count,means,row,pixel,c); sample.imageWidth=image.getWidth(); sample.imageHeight=image.getHeight(); sample.patchSites=patchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR);
+        boolean sampleGrid = handsetAeLadder == null ? pairs < 256 : handsetAeLadder.isSample(image.getTimestamp());
+        if (ladder && !timedShot && sampleGrid) sample.gridPatchSites=gridPatchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR);
+        sample.rotation=(sensorDegrees-displayDegrees+360)%360; return sample;
     }
     private boolean canCopyPixels() {
         if (trial==null || trial.hasRaw) return !sampleReserved;
@@ -1146,7 +1163,19 @@ public final class ProbeActivity extends Activity {
         } catch (RuntimeException | JSONException e) { sample.planes=null; sample.layout=null; }
     }
     private void advanceLadderOrFinish(int g) {
-        worker.post(() -> { if(g==generation && running && !draining) { if(timedBrackets!=null && SystemClock.elapsedRealtimeNanos()-firstReceiptNs>=windowNs) stopAndDrain(g,false); else if(timedBrackets!=null || ladder && ladderIndex<(aeLadder?aeSchedule.size():ladderSchedule.size())) submitLadder(g); else finishRun(ladder?"Exposure ladder complete; response remains unverified":"Still pair received"); } });
+        worker.post(() -> {
+            if (g != generation || !running || draining) return;
+            if (handsetAeLadder != null) {
+                if (handsetAeLadder.getFinished()) finishRun("Exposure ladder complete; response remains unverified");
+                else submitLadder(g);
+            } else if (timedBrackets != null && SystemClock.elapsedRealtimeNanos() - firstReceiptNs >= windowNs) {
+                stopAndDrain(g, false);
+            } else if (timedBrackets != null || ladder && ladderIndex < (aeLadder ? aeSchedule.size() : ladderSchedule.size())) {
+                submitLadder(g);
+            } else {
+                finishRun(ladder ? "Exposure ladder complete; response remains unverified" : "Still pair received");
+            }
+        });
     }
     private void submitTrial(long sensorStart, Sample image, Trial owner, int g, ResultSample metadata) {
         if (!owner.hasRaw && (image.planes.length != 3 || (long)image.width*image.height > ((owner.useTrails || owner.useHdr) ? 400_000L : 2_000_000L))) { releasePixels(image); owner.skipped++; if(owner.useHdr) advanceLadderOrFinish(g); return; }
@@ -1468,11 +1497,11 @@ public final class ProbeActivity extends Activity {
             return;
         }
         if(sample.start==null) startMissing++; else if(sample.start.longValue()!=ts) startMismatch++; lastPairNs=now;
-        if ((repeating || timedShot) && now-lastProgressNs >= 1_000_000_000L) { lastProgressNs=now; double elapsed=(now-firstReceiptNs)/1_000_000_000.0; Long integrated=trial==null ? null : trial.verifiedNs;
+        if ((repeating || timedShot || handsetAeLadder != null) && now-lastProgressNs >= 1_000_000_000L) { lastProgressNs=now; double elapsed=(now-firstReceiptNs)/1_000_000_000.0; Long integrated=trial==null ? null : trial.verifiedNs;
             String value=integrated==null ? "unverified" : String.format(Locale.ROOT,"%.2f s",integrated/1e9);
             if (handsetStage != null) showHandsetProgress(pairs + " matched frames.");
             else show(String.format(Locale.ROOT,"Elapsed %.1f s; matched %d; dropped or evicted %d. Verified integration: %s.",elapsed,pairs,drops+(trial==null?0:trial.skipped),value)); }
-        if (image.ownsPixels() && trial != null) submitTrial(ts, image, trial, generation, sample); else if (trial != null) trial.skipped++; if (image.planes != null && retainSample) { try { image.layout.put("sensorTimestampNs",ts); image.layout.put("frameNumber",result.getFrameNumber()); image.layout.put("sequenceId",result.getSequenceId()); } catch (JSONException ignored) {} matchedSample=image; matchedResult=result; matchedCharacteristics=cameraCharacteristics; } try { JSONObject f=new JSONObject(); f.put("timestampNs",ts); f.put("frame",result.getFrameNumber()); f.put("sequenceId",result.getSequenceId()); f.put("captureStartedTimestampNs",sample.start); f.put("resultArrivalElapsedNs",sample.arrival); f.put("rollingShutterSkewNs",result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)); f.put("dynamicWhiteLevel",result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)); float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL); if(black!=null) { JSONArray levels=new JSONArray(); for(float value:black) if(Float.isFinite(value)) levels.put((double)value); else levels.put(JSONObject.NULL); f.put("dynamicBlackLevel",levels); } f.put("tag",reportTag(result.getRequest())); f.put("requestedExposureNs",result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME)); f.put("requestedIso",result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)); f.put("requestedAeCompensation",result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("imageArrivalElapsedNs",image.arrival); if(!drainOnly && !timedShot) { f.put("sampleMeanCode",image.mean); f.put("centerHalfPatchSites",image.patchSites); if(image.gridPatchSites!=null) f.put("gridPatchSites",image.gridPatchSites); } if (format==ImageFormat.RAW_SENSOR && !drainOnly && !timedShot) { JSONArray siteMeans=new JSONArray(); for (double v : image.cfaMeans) siteMeans.put(v); f.put("sampleCfaSiteMeans",siteMeans); } f.put("output",format==ImageFormat.RAW_SENSOR?"raw":"yuv"); f.put("activePhysicalCamera",result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)); f.put("rowStride",image.row); f.put("pixelStride",image.pixel); f.put("cropLeft",image.left); f.put("cropTop",image.top); f.put("cropWidth",image.width); f.put("cropHeight",image.height); f.put("exposureNs",result.get(CaptureResult.SENSOR_EXPOSURE_TIME)); f.put("sensitivity",result.get(CaptureResult.SENSOR_SENSITIVITY)); f.put("frameDurationNs",result.get(CaptureResult.SENSOR_FRAME_DURATION)); f.put("aeCompensation",result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("awbMode",result.get(CaptureResult.CONTROL_AWB_MODE)); f.put("aeMode",result.get(CaptureResult.CONTROL_AE_MODE)); f.put("aeLocked",result.get(CaptureResult.CONTROL_AE_LOCK)); f.put("postRawSensitivityBoost",result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)); JSONArray frames=report.getJSONArray("frames"); if(frames.length()<4096) frames.put(f); else reportFramesOmitted++; } catch(JSONException ignored) {} if (!draining && repeatLadder && acceptedStageFrames==4) {
+        if (image.ownsPixels() && trial != null) submitTrial(ts, image, trial, generation, sample); else if (trial != null) trial.skipped++; if (image.planes != null && retainSample) { try { image.layout.put("sensorTimestampNs",ts); image.layout.put("frameNumber",result.getFrameNumber()); image.layout.put("sequenceId",result.getSequenceId()); } catch (JSONException ignored) {} matchedSample=image; matchedResult=result; matchedCharacteristics=cameraCharacteristics; } try { JSONObject f=new JSONObject(); f.put("timestampNs",ts); f.put("frame",result.getFrameNumber()); f.put("sequenceId",result.getSequenceId()); f.put("captureStartedTimestampNs",sample.start); f.put("resultArrivalElapsedNs",sample.arrival); f.put("rollingShutterSkewNs",result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)); f.put("dynamicWhiteLevel",result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)); float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL); if(black!=null) { JSONArray levels=new JSONArray(); for(float value:black) if(Float.isFinite(value)) levels.put((double)value); else levels.put(JSONObject.NULL); f.put("dynamicBlackLevel",levels); } f.put("tag",reportTag(result.getRequest(), ts)); f.put("requestedExposureNs",result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME)); f.put("requestedIso",result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)); f.put("requestedAeCompensation",result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("imageArrivalElapsedNs",image.arrival); if(!drainOnly && !timedShot) { f.put("sampleMeanCode",image.mean); f.put("centerHalfPatchSites",image.patchSites); if(image.gridPatchSites!=null) f.put("gridPatchSites",image.gridPatchSites); } if (format==ImageFormat.RAW_SENSOR && !drainOnly && !timedShot) { JSONArray siteMeans=new JSONArray(); for (double v : image.cfaMeans) siteMeans.put(v); f.put("sampleCfaSiteMeans",siteMeans); } f.put("output",format==ImageFormat.RAW_SENSOR?"raw":"yuv"); f.put("activePhysicalCamera",result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)); f.put("rowStride",image.row); f.put("pixelStride",image.pixel); f.put("cropLeft",image.left); f.put("cropTop",image.top); f.put("cropWidth",image.width); f.put("cropHeight",image.height); f.put("exposureNs",result.get(CaptureResult.SENSOR_EXPOSURE_TIME)); f.put("sensitivity",result.get(CaptureResult.SENSOR_SENSITIVITY)); f.put("frameDurationNs",result.get(CaptureResult.SENSOR_FRAME_DURATION)); f.put("aeCompensation",result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("awbMode",result.get(CaptureResult.CONTROL_AWB_MODE)); f.put("aeMode",result.get(CaptureResult.CONTROL_AE_MODE)); f.put("aeState",result.get(CaptureResult.CONTROL_AE_STATE)); f.put("aeLocked",result.get(CaptureResult.CONTROL_AE_LOCK)); f.put("postRawSensitivityBoost",result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)); JSONArray frames=report.getJSONArray("frames"); if(frames.length()<4096) frames.put(f); else reportFramesOmitted++; } catch(JSONException ignored) {} if (!draining && repeatLadder && acceptedStageFrames==4) {
             int token=generation;
             repeatBlock++;
             acceptedStageFrames=0;

@@ -2,7 +2,7 @@
 
 These tests collect evidence for the handset's exact camera profile. Complete the [acceptance record](acceptance-records.md) using the device and scene results to enable a mode.
 
-For an initial delivery and exposure check, aim the phone at a fixed scene in steady light and tap **Run handset test** on the launcher. It runs a five-second YUV repeating probe and a YUV AE compensation ladder at up to 0.4 MP with no live preview. It saves both reports in a single `Shutterweave-handset-*.zip` in Downloads. Send the ZIP even if a camera step fails. The bundle contains metadata and sampled patch statistics.
+For an initial delivery and exposure check, hold the phone still and aim it at a well-lit scene in steady light. Tap **Run handset test** on the launcher. The test runs a five-second YUV repeating probe and a YUV AE compensation ladder at up to 0.4 MP with no live preview. The ladder holds each level for at least 1.5 seconds before collecting eight spatial samples, records the camera's AE state when available, and returns to the starting level to check for drift. The app saves both reports in a single `Shutterweave-handset-*.zip` in Downloads. Send the ZIP even if a camera step fails.
 
 Use the full sequence below for device qualification.
 
