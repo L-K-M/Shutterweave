@@ -12,11 +12,13 @@ import java.util.Comparator;
 public final class CameraSelector {
     private CameraSelector() { }
     public static String rearWide(CameraManager manager) throws CameraAccessException {
-        String best=null; double bestScore=Double.POSITIVE_INFINITY;
+        String best=null, fallback=null; double bestScore=Double.POSITIVE_INFINITY;
         for (String id : manager.getCameraIdList()) {
             CameraCharacteristics c=manager.getCameraCharacteristics(id); Integer facing=c.get(CameraCharacteristics.LENS_FACING);
             float[] focals=c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS); SizeF sensor=c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
-            if(facing==null || facing!=CameraCharacteristics.LENS_FACING_BACK || focals==null || focals.length==0) continue;
+            if(facing==null || facing!=CameraCharacteristics.LENS_FACING_BACK) continue;
+            if(fallback==null) fallback=id;
+            if(focals==null || focals.length==0) continue;
             double diagonal=sensor==null ? 0 : Math.hypot(sensor.getWidth(),sensor.getHeight());
             for(float focal:focals) {
                 if(!Float.isFinite(focal) || focal<=0) continue;
@@ -26,7 +28,7 @@ public final class CameraSelector {
                 if(score<bestScore) { best=id; bestScore=score; }
             }
         }
-        return best;
+        return best==null ? fallback : best;
     }
     public static Size previewSize(CameraCharacteristics characteristics) {
         StreamConfigurationMap map=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);

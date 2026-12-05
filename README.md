@@ -22,7 +22,7 @@ tools/release.sh
 
 The script verifies the signed APK and Android App Bundle and writes them and their checksums to `app/build/outputs/shutterweave-release/`. For a Huawei install use the APK. See the [Android signing reference](https://developer.android.com/build/building-cmdline#sign_cmdline) for the APK and AAB formats.
 
-To test an installed emulator, run `tools/smoke-emulator.py emulator-PORT` with the serial from `adb devices`. It exercises capture, early stop, SDR save, and reopening.
+To test an installed emulator, run `tools/smoke-emulator.py emulator-PORT` with the serial from `adb devices`. It exercises capture, early stop, SDR save, and reopening. Add `--endurance` for two 60-second runs. Run the independent report and imaging tool tests with `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
 Launch Shutterweave and grant Camera access. Tap the preview to focus and meter. Choose a mode and window, then open its capture screen. Press **Start capture**, **Stop capture** if you want a partial shot, and **Save SDR JPEG** when its result appears. Look in `Pictures/Shutterweave` or tap **View saved photo**.
 

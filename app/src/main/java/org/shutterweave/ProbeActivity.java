@@ -94,7 +94,7 @@ public final class ProbeActivity extends Activity {
         org.shutterweave.core.CreativeAverage accumulator; org.shutterweave.core.CreativeTrails trails; org.shutterweave.core.CreativeHdrTrial hdr; final boolean useTrails, useHdr; StackRecipe recipe=StackRecipe.BRACKETED; long shortRequest, longRequest; Trial(boolean useTrails,boolean useHdr) { this.useTrails=useTrails; this.useHdr=useHdr; } int width, height, rotation; int skipped; volatile boolean renderExpired; Throwable error; String outcome; long lastPreviewNs, totalProcessingNs, maxProcessingNs, totalPreviewNs, finishRenderNs; final java.util.concurrent.atomic.AtomicBoolean previewPending=new java.util.concurrent.atomic.AtomicBoolean();
     } private final java.util.concurrent.atomic.AtomicBoolean exportingPhoto=new java.util.concurrent.atomic.AtomicBoolean(); private volatile android.os.CancellationSignal exportCancellation; private TotalCaptureResult matchedResult; private CameraCharacteristics cameraCharacteristics, matchedCharacteristics; private boolean retainSample, sampleReserved, fakeImageLoss, fakeResultLoss, fakeSlowConsumer, drainOnly; private int injectedImages, injectedResults; private Sample matchedSample; private volatile boolean running; private boolean draining; private int pairs, drops, failures, started, bufferLost, startMismatch, startMissing, startLedgerEvictions, reportFramesOmitted, completedSequences, abortedSequences; private String id; private int format; private boolean repeating, ladder, aeLadder, switchTest; private java.util.List<Integer> aeSchedule; private java.util.List<org.shutterweave.core.ExposureRequest> ladderSchedule; private int ladderIndex; private CameraCaptureSession.CaptureCallback captureCallback;
     private static final class ResultSample { final TotalCaptureResult result; final long arrival; final Long start; ResultSample(TotalCaptureResult r, long a, Long s) { result=r; arrival=a; start=s; } }
-    private static final class Sample { final long arrival; final double mean; final double[] cfaMeans; JSONArray patchSites, gridPatchSites; final int row, pixel, left, top, width, height; int imageWidth, imageHeight; byte[][] planes; RawQuads quads; int yuvSlot=-1; boolean ownsPixels() { return planes != null || quads != null; } JSONObject layout; int rotation; Sample(long a, double m, double[] means, int r, int p, Rect c) { arrival=a; mean=m; cfaMeans=means; row=r; pixel=p; left=c.left; top=c.top; width=c.width(); height=c.height(); } }
+    private static final class Sample { final long arrival; final double mean; final double[] cfaMeans; JSONArray patchSites, gridPatchSites; final int row, pixel, left, top, width, height; int imageWidth, imageHeight; byte[][] planes; RawQuads quads; int yuvSlot=-1; boolean ownsPixels() { return planes != null || quads != null; } JSONObject layout; int rotation; long sensorTime; Sample(long a, double m, double[] means, int r, int p, Rect c) { arrival=a; mean=m; cfaMeans=means; row=r; pixel=p; left=c.left; top=c.top; width=c.width(); height=c.height(); } }
     @Override public void onCreate(Bundle b) { super.onCreate(b);
         String mode = getIntent().getStringExtra(EXTRA_MODE);
         if (mode != null) {
@@ -496,8 +496,15 @@ public final class ProbeActivity extends Activity {
         lifecycle=new org.shutterweave.core.CaptureLifecycle(g,SystemClock.elapsedRealtimeNanos(),12_000_000_000L,12_000_000_000L,2_000_000_000L,2_000_000_000L);
         pairer = new TimestampPairer<>(g, 16, 2_000_000_000L, new TimestampPairer.Listener<Sample, ResultSample>() {
             public void matched(long ts, Sample image, ResultSample result) { recordPair(ts, image, result); }
-            public void discardedImage(Sample image, String reason) { releasePixels(image); drops++; }
-            public void discardedResult(ResultSample result, String reason) { drops++; }
+            public void discardedImage(Sample image, String reason) {
+                releasePixels(image);
+                drops++;
+                if (reason.equals("expired") || reason.equals("capacity")) settleLostTimestamp(image.sensorTime);
+            }
+            public void discardedResult(ResultSample result, String reason) {
+                drops++;
+                if (reason.equals("expired") || reason.equals("capacity")) settleLostFrame(result.result.getFrameNumber());
+            }
         });
         boolean raw = option==2 || option==3 || option>=4 && option%2==1;
         format = raw ? ImageFormat.RAW_SENSOR : ImageFormat.YUV_420_888;
@@ -632,7 +639,10 @@ public final class ProbeActivity extends Activity {
             }
             JSONArray availableSizes = new JSONArray(); for (Size available : sizes) availableSizes.put(available.toString()); report.put("advertisedSizes",availableSizes);
             reader=ImageReader.newInstance(size.getWidth(),size.getHeight(),format,3);
-            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || (timedShot && firstStartNs==null) || (timedShot && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) pairer.image(g, timestamp, SystemClock.elapsedRealtimeNanos(), owned); } } catch (IllegalStateException e) { failures++; } },worker);
+            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || (timedShot && firstStartNs==null) || (timedShot && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) {
+                owned.sensorTime=timestamp;
+                pairer.image(g, timestamp, SystemClock.elapsedRealtimeNanos(), owned);
+            } } } catch (IllegalStateException e) { failures++; } },worker);
             final org.shutterweave.camera.ProbeCameraOwner owner=new org.shutterweave.camera.ProbeCameraOwner(this,worker); cameraOwner=owner;
             owner.open(id,previewSurface==null ? Collections.singletonList(reader.getSurface()) : Arrays.asList(reader.getSurface(),previewSurface),new org.shutterweave.camera.ProbeCameraOwner.Listener() {
                 public void ready(CameraDevice d, CameraCaptureSession s) { if(g!=generation || draining) { owner.close(); return; } device=d; session=s; configure(g); }
@@ -705,8 +715,11 @@ public final class ProbeActivity extends Activity {
             @Override public void onCaptureSequenceCompleted(CameraCaptureSession ss, int sequenceId, long frameNumber) { if(g==generation) completedSequences++; }
             @Override public void onCaptureSequenceAborted(CameraCaptureSession ss, int sequenceId) { if(g==generation) abortedSequences++; }
             @Override public void onCaptureCompleted(CameraCaptureSession ss,CaptureRequest request,TotalCaptureResult result) { if(g!=generation) return; if(fakeResultLoss) { injectedResults++; return; } Long ts=result.get(CaptureResult.SENSOR_TIMESTAMP); if(ts!=null) { long received=SystemClock.elapsedRealtimeNanos(); pairer.result(g, ts, received, new ResultSample(result, received, starts.remove(result.getFrameNumber()))); } else failures++; }
-            @Override public void onCaptureFailed(CameraCaptureSession ss,CaptureRequest request,CaptureFailure failure) { if(g==generation) { failures++; starts.remove(failure.getFrameNumber()); outstandingStarts.remove(failure.getFrameNumber()); if(ladder && !repeatLadder) finishRun("Exposure ladder capture failed; partial report"); } }
-            @Override public void onCaptureBufferLost(CameraCaptureSession ss, CaptureRequest request, android.view.Surface target, long frameNumber) { if(g==generation && reader != null && target.equals(reader.getSurface())) bufferLost++; }
+            @Override public void onCaptureFailed(CameraCaptureSession ss,CaptureRequest request,CaptureFailure failure) { if(g==generation) { failures++; settleLostFrame(failure.getFrameNumber()); if(ladder && !repeatLadder) finishRun("Exposure ladder capture failed; partial report"); } }
+            @Override public void onCaptureBufferLost(CameraCaptureSession ss, CaptureRequest request, android.view.Surface target, long frameNumber) { if(g==generation && reader != null && target.equals(reader.getSurface())) {
+                bufferLost++;
+                settleLostFrame(frameNumber);
+            } }
         }; captureCallback=cb; if(timedShot && repeating && requestedNs==null) meterRepeating(g,b,cb); else if (repeatLadder) submitRepeatingLadder(g);
             else if (burstSwitch) submitExposureBurst();
             else if(ladder) submitLadder(g); else if(repeating) { s.setRepeatingRequest(b.build(),cb,worker); } else s.capture(b.build(),cb,worker);
@@ -849,6 +862,23 @@ public final class ProbeActivity extends Activity {
         if (frame>=5) return tag+":tail";
         if (frame>0) acceptedStageFrames++;
         return "block-"+repeatBlock+"-frame-"+frame+(frame==0?":settling":":sample");
+    }
+
+    private void settleLostFrame(long frame) {
+        starts.remove(frame);
+        outstandingStarts.remove(frame);
+        if (draining && !stopSnapshot.isEmpty()) stopSnapshot.remove(frame);
+    }
+
+    private void settleLostTimestamp(long sensorTime) {
+        Long expired=null;
+        for (Map.Entry<Long,Long> start : starts.entrySet()) {
+            if (start.getValue()==sensorTime) {
+                expired=start.getKey();
+                break;
+            }
+        }
+        if (expired!=null) settleLostFrame(expired);
     }
 
     private void checkProgress(int g) {

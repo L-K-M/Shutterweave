@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
+import android.graphics.Rect;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.*;
 import android.util.Size;
 import android.view.Surface;
@@ -17,7 +19,9 @@ public final class PreviewController {
     private CameraDevice camera; private CameraCaptureSession session;
     private CaptureRequest.Builder previewRequest;
     private boolean canFocus;
-    private int afMode; private int generation; private boolean opening, foreground;
+    private int afMode;
+    private MeteringRectangle centerRegion;
+    private boolean canMeter, canFocusRegion; private int generation; private boolean opening, foreground;
     public PreviewController(Activity activity, TextureView view, Consumer<String> status) {
         this.activity=activity; this.view=view; this.status=status;
         view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
@@ -30,7 +34,9 @@ public final class PreviewController {
     public void focusAndMeter() {
         if (session==null || previewRequest==null) return;
         try {
+            if (canMeter) previewRequest.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{centerRegion});
             if (canFocus) {
+                if (canFocusRegion) previewRequest.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{centerRegion});
                 previewRequest.set(CaptureRequest.CONTROL_AF_MODE, afMode);
                 previewRequest.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
                 session.capture(previewRequest.build(), null, null);
@@ -53,6 +59,17 @@ public final class PreviewController {
             if(id==null) { opening=false; status.accept("No public rear camera found."); return; }
             CameraCharacteristics characteristics=manager.getCameraCharacteristics(id);
             Size size=CameraSelector.previewSize(characteristics);
+            Rect active=characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            centerRegion=null;
+            if (active!=null && active.width()>=4 && active.height()>=4) {
+                Rect middle=new Rect(active);
+                middle.inset(active.width()/3,active.height()/3);
+                centerRegion=new MeteringRectangle(middle,MeteringRectangle.METERING_WEIGHT_MAX);
+            }
+            Integer aeRegions=characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+            Integer afRegions=characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+            canMeter=centerRegion!=null && aeRegions!=null && aeRegions>0;
+            canFocusRegion=centerRegion!=null && afRegions!=null && afRegions>0;
             int[] availableAf=characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
             canFocus=availableAf!=null && java.util.Arrays.stream(availableAf).anyMatch(mode ->
                     mode==CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE || mode==CaptureRequest.CONTROL_AF_MODE_AUTO);
