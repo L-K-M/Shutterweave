@@ -73,6 +73,11 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("Close",null).show();
         }); root.addView(modeStatus);
         Button permission=new Button(this); permission.setText("Grant camera access / retry"); permission.setOnClickListener(v -> requestCamera()); root.addView(permission);
+        Button handsetTest = new Button(this);
+        handsetTest.setText("Run handset test");
+        handsetTest.setOnClickListener(v -> startActivity(new Intent(this, ProbeActivity.class)
+                .putExtra(ProbeActivity.EXTRA_HANDSET_TEST, true)));
+        root.addView(handsetTest);
         Button diagnostics=new Button(this); diagnostics.setText("Diagnostics and experimental trials"); diagnostics.setOnClickListener(v -> startActivity(new Intent(this,ProbeActivity.class))); root.addView(diagnostics);
         setContentView(root); preview=new PreviewController(this,texture,status::setText);
         texture.setOnClickListener(v -> preview.focusAndMeter());
