@@ -27,4 +27,13 @@ class OnlineBracketsTest {
         assertTrue(stack.hasRequiredFrames())
         assertEquals(12, stack.finish(1.0, 1.0, .1f).sdr.size)
     }
+    @Test fun flatStableFramesCanStackWithoutInventingAShift() {
+        val stack = OnlineBrackets(16, 16, StackRecipe.SHORT_ONLY)
+        val first = LinearFrame(16, 16, FloatArray(16*16*3) { .025f }, BooleanArray(16*16) { true })
+        stack.add(first, false)
+        stack.add(first.copy(rgb = FloatArray(first.rgb.size) { .027f }), false)
+        stack.add(first.copy(rgb = FloatArray(first.rgb.size) { .040f }), false)
+        assertEquals(2, stack.shortCount)
+        assertEquals(1, stack.registrationRejected)
+    }
 }

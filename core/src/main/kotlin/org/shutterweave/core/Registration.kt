@@ -68,6 +68,27 @@ fun estimateTranslation(reference: LinearFrame, candidate: LinearFrame, radius: 
     if (best != null && secondBest - best.error <= 1e-7) return null
     return best
 }
+/** A nearly identical image needs no translation even if its texture cannot resolve a shift. */
+fun consistentAtZero(reference: LinearFrame, candidate: LinearFrame, tolerance: Float = .006f): Boolean {
+    require(reference.width == candidate.width && reference.height == candidate.height)
+    require(tolerance.isFinite() && tolerance > 0f)
+    val stride = maxOf(1, reference.valid.size / 8192)
+    var common = 0
+    var sampled = 0
+    var changed = 0
+    for (p in reference.valid.indices step stride) {
+        sampled++
+        if (!reference.valid[p] || !candidate.valid[p]) continue
+        val at = p*3
+        val peak = maxOf(abs(reference.rgb[at] - candidate.rgb[at]),
+            abs(reference.rgb[at+1] - candidate.rgb[at+1]), abs(reference.rgb[at+2] - candidate.rgb[at+2]))
+        if (!peak.isFinite()) continue
+        common++
+        if (peak > tolerance) changed++
+    }
+    return common.toLong()*5 >= sampled.toLong()*4 && changed.toLong()*100 <= common
+}
+
 fun translate(frame: LinearFrame, shift: Translation): LinearFrame {
     val rgb=FloatArray(frame.rgb.size); val valid=BooleanArray(frame.valid.size)
     for (y in 0 until frame.height) for (x in 0 until frame.width) {

@@ -20,11 +20,14 @@ class OnlineBrackets(private val width: Int, private val height: Int, private va
             frame
         } else {
             val shift = estimateTranslation(anchor, frame, 2, .2f, maxOf(1, width * height / 3))
-            if (shift == null || shift.error > .08) {
+            if (shift != null && shift.error <= .08) {
+                if (shift.dx == 0 && shift.dy == 0) frame else translate(frame, shift)
+            } else if (consistentAtZero(anchor, frame)) {
+                frame
+            } else {
                 registrationRejected++
                 return
             }
-            if (shift.dx == 0 && shift.dy == 0) frame else translate(frame, shift)
         }
         if (isLong) {
             longStack.add(aligned)

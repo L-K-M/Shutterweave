@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Estimate exposure from a retained YUV moving spot and a stationary reference."""
+"""Estimate exposure from a retained moving spot and a stationary reference."""
 import argparse
 import json
 import math
@@ -8,23 +8,44 @@ from statistics import fmean, median, stdev
 from zipfile import ZipFile
 
 
-def profile(path, roi):
+def profile(path, roi, raw_site=None, white=None):
     with ZipFile(path) as archive:
         layout = json.loads(archive.read("layout.json"))
-        if layout["format"] != "YUV_420_888":
-            raise ValueError("Use retained YUV stills at the same geometry")
+        raw = layout["format"] == "RAW_SENSOR"
+        if not raw and layout["format"] != "YUV_420_888":
+            raise ValueError("Use retained RAW or YUV stills")
+        if raw and (raw_site not in range(4) or white is None or not 1 < white <= 65536):
+            raise ValueError("A RAW sample needs the chosen CFA site and measured white code")
         plane = layout["planes"][0]
         width, height = plane["width"], plane["height"]
-        if archive.getinfo("plane0.bin").file_size != width * height or width * height > 64 * 1024 * 1024:
-            raise ValueError("Invalid luma plane dimensions")
+        size = width * height * (2 if raw else 1)
+        if archive.getinfo("plane0.bin").file_size != size or size > 64 * 1024 * 1024:
+            raise ValueError("Invalid plane dimensions")
         buffer = archive.read("plane0.bin")
     x, y, w, h = roi
     if min(x, y) < 0 or w < 16 or h < 1 or x + w > width or y + h > height:
-        raise ValueError("The luma crop is outside the sample or too narrow")
-    if any(buffer[row*width+col] >= 234 for row in range(y,y+h) for col in range(x,x+w)):
-        raise ValueError("Spot is too close to digital white")
-    columns = [fmean(buffer[row*width+col] for row in range(y,y+h)) for col in range(x,x+w)]
-    return columns, tuple(layout[k] for k in ("cropLeft", "cropTop", "cropRight", "cropBottom"))
+        raise ValueError("The crop is outside the sample or too narrow")
+    stride = 2 if raw else 1
+    if raw:
+        parity_y, parity_x = divmod(raw_site, 2)
+        x += (parity_x - plane["left"] - x) & 1
+        y += (parity_y - plane["top"] - y) & 1
+        byteorder = {"LITTLE_ENDIAN": "little", "BIG_ENDIAN": "big"}[layout["raw16ByteOrder"]]
+        limit = .99 * white
+    else:
+        limit = 234
+    def code(row, column):
+        at = row*width+column
+        return int.from_bytes(buffer[at*2:at*2+2],byteorder) if raw else buffer[at]
+    columns = []
+    rows = tuple(range(y, roi[1]+h, stride))
+    for column in range(x, roi[0]+w, stride):
+        codes = [code(row,column) for row in rows]
+        if not codes or max(codes) >= limit:
+            raise ValueError("Spot is clipped or no samples match the selected CFA site")
+        columns.append(fmean(codes))
+    crop = tuple(layout[k] for k in ("cropLeft", "cropTop", "cropRight", "cropBottom"))
+    return columns, (layout["format"], stride, *crop)
 
 
 def spot_variance(values):
@@ -73,14 +94,18 @@ def main():
     p.add_argument("--speed", type=float, required=True, help="projected capture pixels per second")
     p.add_argument("--speed-uncertainty", type=float, required=True)
     p.add_argument("--reported-ns", type=int, required=True)
+    p.add_argument("--raw-site", type=int, choices=range(4), help="RAW CFA parity in sensor coordinates")
+    p.add_argument("--raw-white", type=int, help="measured RAW saturation code")
     args = p.parse_args()
     try:
-        static = [profile(path, args.roi) for path in args.stationary]
-        moving = [profile(path, args.roi) for path in args.moving]
+        static = [profile(path, args.roi, args.raw_site, args.raw_white) for path in args.stationary]
+        moving = [profile(path, args.roi, args.raw_site, args.raw_white) for path in args.moving]
         if len({crop for _, crop in static+moving}) != 1 or args.reported_ns <= 0:
             raise ValueError("Match crop geometry and use a positive exposure readback")
+        stride=static[0][1][1]
         length, duration, uncertainty = estimate([v for v,_ in static], [v for v,_ in moving],
-                                                 args.speed, args.speed_uncertainty)
+                                                 args.speed/stride, args.speed_uncertainty/stride)
+        length *= stride
         print(json.dumps(dict(reportedNs=args.reported_ns, effectiveNs=round(duration*1e9),
                               uncertaintyNs=round(uncertainty*1e9), blurLengthPixels=length,
                               lengthModel="uniform-motion second moment",

@@ -2,7 +2,7 @@
 
 The launcher offers a capture trial for each mode before the handset passes its checks. A trial can produce a JPEG and export evidence. To qualify a mode, use the same camera, lens, firmware, stream, preview configuration and request settings for the trials and for regular capture. The app checks this identity when it imports the record and again during a shot.
 
-Declare limits before collecting acceptance runs. Use a 60-second window for both the cold run and the warm repeat. Suggested starting limits to review for the device are 256,000 KiB of observed process PSS, five seconds for rendering and SDR publication combined, and at most 10% loss from the accepted output for repeating captures. For HDR, count settling frames as unavailable to the output and set a separate limit. Set the minimum number of usable frames from the measured stream rate and the intended motion or noise requirement. Keep the signed declaration and references to the original trial reports alongside the acceptance record.
+Declare limits before collecting acceptance runs. Use a 60-second window for both the cold run and the warm repeat. Suggested starting limits to review for the device are 256,000 KiB of observed process PSS, five seconds for rendering and SDR publication combined, and at most 10% loss from the accepted output for repeating captures. For HDR, count settling frames as unavailable to the output and set a separate limit. Set the minimum number of usable frames from the measured stream rate and the intended motion or noise requirement. Keep the declared limits and references to the original trial reports alongside the acceptance record.
 
 1. Follow [the handset runbook](handset-runbook.md) for delivery, response and recovery. Start with the smallest stream that yields the intended photograph. Use the launcher for the acceptance trials so they exercise the same acquisition and processing as a qualified capture.
 2. For each 60-second run, save an SDR JPEG, check the result in Gallery, then export the report. Saving before export includes the encode and publication measurements. The report includes the peak observed process PSS during capture and export, the finish time, dropped output frames and a unique capture identifier. Record any latency or memory limitation separately.
@@ -35,7 +35,7 @@ tools/make-acceptance.py cold.json warm.json observations.json acceptance.json
 
 For **Long Exposure**, compare brightness and blur extent against a continuous reference. Use `longExposureScenePassed` for the combined observation. Creative averaging can qualify with `integrationRequired` false. For a physical integration claim, set it true and include timing witnesses and held-out response measurements for the processed stream.
 
-For **Light Trails**, set `integrationRequired` true. Add a `scene.trails` object with `speedPixelsPerSecond`, `maximumGapNs`, `measuredBreakPixels`, `maximumBreakPixels`, `falseTrailPixels` and `allowedFalsePixels`. Measure on the actual photo output size. A starting visible-break tolerance is one output pixel. Include stationary tests at the production frame count and repeat the moving-light run with the same threshold, size and lighting.
+For **Light Trails**, set `integrationRequired` true. Add a `scene.trails` object with `speedPixelsPerSecond`, `maximumGapNs`, `measuredBreakPixels`, `maximumBreakPixels`, `falseTrailPixels` and `allowedFalsePixels`. Measure on the actual photo output size. A starting visible-break tolerance is one output pixel. Include stationary tests at the production frame count and repeat the moving-light run with the same threshold, size and lighting. The capture trial allows threshold adjustment. The approved threshold is part of the profile identity.
 
 Any physical integration claim needs a `shutterWitnesses` array. Each entry gives `reportedNs`, `effectiveNs`, and `uncertaintyNs` for one distinct applied duration. Use the timed moving-light measurement and its uncertainty for each setting used. The app measures gaps and coverage from accepted frames. It rejects applied durations absent from the witness list.
 
@@ -54,3 +54,11 @@ tools/compare-hdr.py --shadow X Y W H \
 Add `scene.hdr` with `repeatsPerRecipe`, `highlightEdgeRetained`, `shadowTextureRetained`, `colorAndMotionPassed` and the measured `shadowNoiseRatios`. Both ratios must be at most 0.8. If brackets offer no meaningful benefit, record `shortOnlyMeetsGoal` and use the short-only recipe in the acceptance runs.
 
 Keep `ultraHdrFileAndDisplayPassed` false until the actual export preserves the SDR base, passes independent gain-map reconstruction, and shows the expected highlight boost on a compatible display. Report Huawei Gallery behavior and sharing retention separately. SDR JPEG remains available.
+
+Check the gain map against a separately saved SDR JPEG using `djpeg` from libjpeg-turbo. Coordinates refer to the oriented JPEG. Choose unchanged and boosted interior patches before measuring.
+
+```sh
+tools/verify-ultrahdr.py shot-hdr.jpg --sdr shot-sdr.jpg --patch X Y --patch X2 Y2
+```
+
+The check verifies the MPF directory, XMP gain metadata, ISO metadata markers, ordinary base decode and patch reconstruction. The ISO marker check does not independently validate every ISO field. Keep the 1×, 2× and 4× measurements with the known-good fixture comparison and record the actual gallery and share results.

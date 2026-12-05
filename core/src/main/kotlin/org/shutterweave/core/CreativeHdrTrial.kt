@@ -35,11 +35,14 @@ class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private 
             frame
         } else {
             val shift=estimateTranslation(anchor,frame,2,.15f,maxOf(1,width*height/3))
-            if (shift==null || shift.error > .08) {
+            if (shift!=null && shift.error <= .08) {
+                if (shift.dx==0 && shift.dy==0) frame else translate(frame,shift)
+            } else if (consistentAtZero(anchor, frame)) {
+                frame
+            } else {
                 rejected++
                 return
             }
-            if (shift.dx==0 && shift.dy==0) frame else translate(frame,shift)
         }
         if (isShort) {
             shortStack.add(registered)

@@ -44,7 +44,7 @@ class Smoke:
     def set_window(self, seconds):
         nodes = self.expect("START CAPTURE")
         for node in nodes:
-            if node.get("class") == "android.widget.EditText":
+            if node.get("content-desc") == "Capture window in seconds":
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
                 self.call("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
                 self.call("shell", "input", "keyevent", "123", *["67"]*len(node.get("text", "")))
