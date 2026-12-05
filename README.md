@@ -5,11 +5,10 @@ Shutterweave is an offline, foreground Android camera for tripod use. Choose Nig
 Build with JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and the pinned Gradle Wrapper. Set `ANDROID_HOME` to the SDK directory.
 
 ```sh
-tools/build.sh --clean
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+scripts/build.sh --clean --install
 ```
 
-The build script assembles the APK, runs unit tests and lint, and replays generated fixtures. Use `tools/build.sh` for an incremental equivalent.
+The build script assembles the debug APK, runs unit tests and lint, and replays generated fixtures. Omit `--clean` for an incremental build or `--install` to skip ADB. When more than one device is connected, set `ANDROID_SERIAL` to the serial shown by `adb devices`.
 
 To prepare a local signed release, also install Android Build-Tools 36.0.0. Set `JAVA_HOME` to JDK 21 and use an existing release key. Provide the key password and store password through your environment or secret manager.
 
