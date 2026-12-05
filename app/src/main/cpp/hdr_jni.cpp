@@ -10,7 +10,7 @@ void fail(JNIEnv* env, const char* message) {
 }
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_org_shutterweave_export_UltraHdrCodec_encodeNative(JNIEnv* env, jclass, jbyteArray base,
+Java_ch_lkmc_shutterweave_export_UltraHdrCodec_encodeNative(JNIEnv* env, jclass, jbyteArray base,
                                                          jobject half, jint width, jint height,
                                                          jfloat displayBoost) {
     if (!base || !half || width<=0 || height<=0 || !std::isfinite(displayBoost) || displayBoost<=1.0f || displayBoost>49.0f ||

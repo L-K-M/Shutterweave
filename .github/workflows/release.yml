@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Build and publish signed Android artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SIGNING_KEYSTORE_BASE64: ${{ secrets.SHUTTERWEAVE_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Require Android signing secrets
+        if: ${{ env.SIGNING_KEYSTORE_BASE64 == '' }}
+        run: |
+          echo 'SHUTTERWEAVE_KEYSTORE_BASE64 and the matching key secrets are required before cutting a release.' >&2
+          exit 1
+
+      - name: Install the pinned Android components
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" "build-tools;36.0.0"
+
+      - name: Run imaging and report tool tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Build, sign and verify release artifacts
+        env:
+          SHUTTERWEAVE_KEYSTORE_PASSWORD: ${{ secrets.SHUTTERWEAVE_KEYSTORE_PASSWORD }}
+          SHUTTERWEAVE_KEY_ALIAS: ${{ secrets.SHUTTERWEAVE_KEY_ALIAS }}
+          SHUTTERWEAVE_KEY_PASSWORD: ${{ secrets.SHUTTERWEAVE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/shutterweave-release.p12"
+          export SHUTTERWEAVE_KEYSTORE="$RUNNER_TEMP/shutterweave-release.p12"
+          export SHUTTERWEAVE_STORE_PASSWORD="$SHUTTERWEAVE_KEYSTORE_PASSWORD"
+          tools/release.sh
+
+      - name: Stage release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          out=app/build/outputs/shutterweave-release
+          cp "$out/shutterweave-release.apk" "dist/Shutterweave-${GITHUB_REF_NAME}-android-universal.apk"
+          cp "$out/shutterweave-release.aab" "dist/Shutterweave-${GITHUB_REF_NAME}-android-universal.aab"
+          cp "$out/SHA256SUMS" dist/SHA256SUMS.txt
+
+      - name: Assert artifact metadata and notices
+        run: |
+          set -euo pipefail
+          apk="dist/Shutterweave-${GITHUB_REF_NAME}-android-universal.apk"
+          aab="dist/Shutterweave-${GITHUB_REF_NAME}-android-universal.aab"
+          test -s "$apk"
+          test -s "$aab"
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          version="${GITHUB_REF_NAME#v}"
+          "$aapt" dump badging "$apk" | grep -q "package: name='ch.lkmc.shutterweave'"
+          "$aapt" dump badging "$apk" | grep -q "versionName='$version'"
+          unzip -l "$apk" | grep -q 'assets/notices/libultrahdr-LICENSE.txt'
+          unzip -l "$aab" | grep -q 'assets/notices/libultrahdr-LICENSE.txt'
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Shutterweave ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*

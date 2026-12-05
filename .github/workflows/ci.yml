@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  android:
+    name: Build and test Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Install the pinned Android components
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1" "build-tools;36.0.0"
+
+      - name: Build, test and package
+        run: scripts/build.sh
+
+      - name: Run imaging and report tool tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Assert artifact metadata and notices
+        run: |
+          set -euo pipefail
+          apk=$(echo dist/Shutterweave-v*-android-universal-debug.apk)
+          test -s "$apk"
+          test -s dist/SHA256SUMS.txt
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          version=$(sed -nE 's/.*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
+          "$aapt" dump badging "$apk" | grep -q "package: name='ch.lkmc.shutterweave'"
+          "$aapt" dump badging "$apk" | grep -q "versionName='$version'"
+          unzip -l "$apk" | grep -q 'assets/notices/libultrahdr-LICENSE.txt'
+          unzip -l "$apk" | grep -q 'assets/notices/libjpeg-turbo-LICENSE.md'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shutterweave-android-universal-debug
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
