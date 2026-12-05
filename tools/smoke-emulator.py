@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-PACKAGE = "org.shutterweave"
+PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
 
 

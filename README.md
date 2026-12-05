@@ -1,5 +1,10 @@
 # Shutterweave
 
+> [!IMPORTANT]
+> LLM disclosure: This codebase was written with substantial help from large language models: AI coding agents working from the [`AGENTS.md`](AGENTS.md) brief in this repo.
+
+**Latest release:** v<!-- version -->0.1.0<!-- /version --> · [Download](https://github.com/L-K-M/Shutterweave/releases/latest)
+
 Shutterweave is an offline, foreground Android camera for tripod use. Choose Night HDR, Long Exposure, or Light Trails and a capture window up to 60 seconds. Unverified devices can take trial photographs and export diagnostic evidence. Modes become qualified per configuration after device and scene acceptance.
 
 Build with JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and the pinned Gradle Wrapper. Set `ANDROID_HOME` to the SDK directory.
@@ -21,13 +26,13 @@ tools/release.sh
 
 The script verifies the signed APK and Android App Bundle and writes them and their checksums to `app/build/outputs/shutterweave-release/`. For a Huawei install use the APK. See the [Android signing reference](https://developer.android.com/build/building-cmdline#sign_cmdline) for the APK and AAB formats.
 
+CI releases use the same key through repository secrets: `SHUTTERWEAVE_KEYSTORE_BASE64`, `SHUTTERWEAVE_KEYSTORE_PASSWORD`, `SHUTTERWEAVE_KEY_ALIAS` and `SHUTTERWEAVE_KEY_PASSWORD`. The release workflow fails before building when they are absent rather than publishing an unusable debug-signed artifact.
+
 To test an installed emulator, run `tools/smoke-emulator.py emulator-PORT` with the serial from `adb devices`. It exercises capture, early stop, SDR save, and reopening. Add `--endurance` for two 60-second runs. Run the independent report and imaging tool tests with `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
 Launch Shutterweave and grant Camera access. Tap the preview to focus and meter. Choose a mode and window, then open its capture screen. Press **Start capture**, **Stop capture** if you want a partial shot, and **Save SDR JPEG** when its result appears. Look in `Pictures/Shutterweave` or tap **View saved photo**.
 
 Use **Diagnostics and experimental trials** for camera inventory, stream tests and codec controls. Follow the [handset runbook](docs/handset-runbook.md), then package measured results using the [acceptance instructions](docs/acceptance-records.md). See the [validation record](docs/validation-record.md) for passed checks and pending physical tests.
-
-See [LICENSE](LICENSE).
 
 For a retained YUV diagnostic sample, read its `layout.json` and replay it on the host with explicitly selected geometry and an assumed BT.601 range:
 
@@ -54,3 +59,7 @@ Replace every geometry, CFA, exposure, gain, dark level, white level, and byte-o
 The APK packages pinned libultrahdr and libjpeg-turbo builds for arm64-v8a, armeabi-v7a, x86, and x86_64. See [third-party build notes](third_party/libultrahdr/README.md) and the bundled notices. This software is based in part on the work of the Independent JPEG Group. Ultra HDR remains experimental until independent file and display tests pass.
 
 Diagnostics can compare the documented baseline stream size with larger advertised sizes, run a manual or AE-compensation ladder, and compare sequential and bounded burst exposure switches. Select a repeating ladder to measure switching while a real repeating request is active. Use **Fast drain only** for a no-pixel-copy delivery baseline; disable it to collect center-half patch summaries (and a nine-region grid for up to 256 ladder frames), retain a single matched sample, or run an experimental processor. Cover the lens and repeat at the relevant exposure and gain to collect dark samples. Compare the paired reports with `tools/analyze-ladder.py light.json dark.json`. The moving-light witness form records independently measured blur, speed, uncertainty and predicted first-row gap in the report. Debug loss and slow-consumer switches deliberately inject failures and do not represent camera behavior.
+
+## License
+
+Shutterweave's own code is released under the [Unlicense](LICENSE). The Android app bundles libultrahdr, libjpeg-turbo and image-io components, which keep their own licenses. Their notices ship inside the APK under `assets/notices/`.

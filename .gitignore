@@ -5,3 +5,9 @@ local.properties
 **/.cxx/
 
 .kotlin/
+dist/
+.idea/
+.vscode/
+.DS_Store
+
+__pycache__/
