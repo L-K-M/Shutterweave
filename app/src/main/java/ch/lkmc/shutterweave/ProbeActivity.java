@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.os.*;
 import android.util.Size;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.*;
 import org.json.*;
 import java.nio.ByteBuffer;
@@ -23,6 +24,7 @@ import ch.lkmc.shutterweave.core.StackRecipe;
 import ch.lkmc.shutterweave.core.TimedBrackets;
 import ch.lkmc.shutterweave.camera.RawQuads;
 import ch.lkmc.shutterweave.imaging.RawHdrTrial;
+import ch.lkmc.shutterweave.export.HandsetArchive;
 import ch.lkmc.shutterweave.core.CaptureWindow;
 import ch.lkmc.shutterweave.core.ProfileKey;
 import ch.lkmc.shutterweave.core.ReleaseEvidence;
@@ -34,6 +36,32 @@ import java.util.*;
 public final class ProbeActivity extends Activity {
     static final String EXTRA_MODE = "ch.lkmc.shutterweave.mode";
     static final String EXTRA_DURATION = "ch.lkmc.shutterweave.duration";
+    static final String EXTRA_HANDSET_TEST = "ch.lkmc.shutterweave.handset_test";
+    private static final int HANDSET_CAMERA_PERMISSION = 20;
+
+    private enum HandsetStage {
+        DELIVERY(1, true, "01-yuv-repeating.json", "1 of 2 · YUV delivery"),
+        COMPENSATION(6, false, "02-yuv-ae-compensation.json", "2 of 2 · YUV exposure compensation");
+
+        final int probeOption;
+        final boolean fastDrain;
+        final String fileName, label;
+
+        HandsetStage(int probeOption, boolean fastDrain, String fileName, String label) {
+            this.probeOption = probeOption;
+            this.fastDrain = fastDrain;
+            this.fileName = fileName;
+            this.label = label;
+        }
+    }
+
+    private boolean handsetTest, handsetStartRequested;
+    // The camera worker owns the suite, including all intermediate reports.
+    private HandsetStage handsetStage;
+    private boolean handsetInterrupted;
+    private final Map<String, String> handsetReports = new LinkedHashMap<>();
+    private String handsetFileName;
+
     private CaptureMode photoMode;
     private ReleaseEvidence storedEvidence;
     private RawCandidate storedRawCandidate;
@@ -96,6 +124,11 @@ public final class ProbeActivity extends Activity {
     private static final class ResultSample { final TotalCaptureResult result; final long arrival; final Long start; ResultSample(TotalCaptureResult r, long a, Long s) { result=r; arrival=a; start=s; } }
     private static final class Sample { final long arrival; final double mean; final double[] cfaMeans; JSONArray patchSites, gridPatchSites; final int row, pixel, left, top, width, height; int imageWidth, imageHeight; byte[][] planes; RawQuads quads; int yuvSlot=-1; boolean ownsPixels() { return planes != null || quads != null; } JSONObject layout; int rotation; long sensorTime; Sample(long a, double m, double[] means, int r, int p, Rect c) { arrival=a; mean=m; cfaMeans=means; row=r; pixel=p; left=c.left; top=c.top; width=c.width(); height=c.height(); } }
     @Override public void onCreate(Bundle b) { super.onCreate(b);
+        handsetTest = getIntent().getBooleanExtra(EXTRA_HANDSET_TEST, false);
+        if (handsetTest) {
+            configureHandsetScreen(b == null);
+            return;
+        }
         String mode = getIntent().getStringExtra(EXTRA_MODE);
         if (mode != null) {
             photoMode = CaptureMode.valueOf(mode);
@@ -309,6 +342,114 @@ public final class ProbeActivity extends Activity {
         return row;
     }
 
+    private void configureHandsetScreen(boolean start) {
+        handsetStartRequested = start;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int padding = (int) (24 * getResources().getDisplayMetrics().density);
+        content.setPadding(padding, padding, padding, padding);
+        content.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                view.setPadding(padding + bars.left, padding + bars.top,
+                        padding + bars.right, padding + bars.bottom);
+            }
+            return insets;
+        });
+        TextView title = new TextView(this);
+        title.setText("Handset test");
+        title.setTextSize(24);
+        content.addView(title);
+        text = new TextView(this);
+        text.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        text.setText(start ? "Preparing the camera." :
+                "If the previous test was interrupted, check Downloads for a partial report.");
+        content.addView(text);
+        run = new Button(this);
+        run.setText("Run handset test");
+        run.setVisibility(start ? View.GONE : View.VISIBLE);
+        run.setOnClickListener(v -> {
+            handsetStartRequested = true;
+            startHandsetTestIfReady();
+        });
+        content.addView(run);
+        setContentView(content);
+    }
+
+    private void startHandsetTestIfReady() {
+        if (!handsetStartRequested || !foreground) return;
+        handsetStartRequested = false;
+        run.setVisibility(View.GONE);
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, HANDSET_CAMERA_PERMISSION);
+            return;
+        }
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        worker.post(() -> {
+            handsetReports.clear();
+            handsetInterrupted = false;
+            handsetFileName = "Shutterweave-handset-" + System.currentTimeMillis() + ".zip";
+            startHandsetStage(HandsetStage.DELIVERY);
+        });
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (request != HANDSET_CAMERA_PERMISSION) return;
+        if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+            handsetStartRequested = true;
+            startHandsetTestIfReady();
+        } else {
+            show("Camera access is required. Allow it in Android Settings if the prompt no longer appears.");
+            run.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void startHandsetStage(HandsetStage stage) {
+        handsetStage = stage;
+        showHandsetProgress("Opening camera.");
+        // Use automatic exposure without preview or injected faults, capped at 0.4 MP.
+        begin(stage.probeOption, null, null, null, 0, false, false, false, false,
+                5, false, false, false, 1, stage.fastDrain, 0, StackRecipe.BRACKETED, 0, 0, .08f);
+        if (running && handsetStage == stage) {
+            int token = generation;
+            worker.postDelayed(() -> {
+                if (running && token == generation) finishRun("Handset test stage timed out");
+            }, 30_000);
+        }
+    }
+
+    private void showHandsetProgress(String detail) {
+        show(handsetStage.label + "\n\nKeep the phone still and aimed at a scene with steady light.\n" + detail);
+    }
+
+    private void saveHandsetReports() {
+        handsetStage = null;
+        show("Saving the report ZIP to Downloads.");
+        Map<String, String> archive = new LinkedHashMap<>(handsetReports);
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("schema", 1);
+        manifest.put("interrupted", handsetInterrupted);
+        manifest.put("reports", new JSONArray(handsetReports.keySet()));
+        archive.put("manifest.json", new JSONObject(manifest).toString());
+        try {
+            HandsetArchive.save(getContentResolver(), handsetFileName, archive);
+            show((handsetInterrupted ? "Partial test saved." : "Handset test saved.") +
+                    "\n\nSend this file from Downloads:\n" + handsetFileName);
+        } catch (java.io.IOException | RuntimeException e) {
+            show("Could not save the ZIP to Downloads. " + e.getMessage());
+            runOnUiThread(() -> {
+                run.setText("Retry saving ZIP");
+                run.setOnClickListener(v -> {
+                    run.setVisibility(View.GONE);
+                    worker.post(this::saveHandsetReports);
+                });
+                run.setVisibility(View.VISIBLE);
+            });
+        }
+        runOnUiThread(() -> getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+    }
+
     private void show(String s) { runOnUiThread(() -> text.setText(s)); }
     @Override protected void onResume() {
         super.onResume();
@@ -318,6 +459,7 @@ public final class ProbeActivity extends Activity {
             thread.start();
             worker = new Handler(thread.getLooper());
         }
+        if (handsetTest) startHandsetTestIfReady();
     }
 
     @Override protected void onPause() {
@@ -325,8 +467,13 @@ public final class ProbeActivity extends Activity {
         android.os.CancellationSignal saving = exportCancellation;
         if (saving != null) saving.cancel();
         if (worker != null) worker.post(() -> {
-            if (running) finishRun("Interrupted by backgrounding");
-            else closeResources();
+            if (handsetStage != null) handsetInterrupted = true;
+            if (running) {
+                finishRun("Interrupted by backgrounding");
+            } else {
+                closeResources();
+                if (handsetStage != null) saveHandsetReports();
+            }
         });
         super.onPause();
     }
@@ -545,9 +692,19 @@ public final class ProbeActivity extends Activity {
             report.put("camera",id);
             if (map!=null) report.put("inventory",streamInventory(c,map));
             android.util.Range<Integer> compRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
-            if (requestedNs == null && (compRange == null || !compRange.contains(requestedCompensation))) { finishRun("AE compensation is outside the advertised range"); return; }
+            report.put("aeCompensationRange", compRange == null ? null : compRange.toString());
+            android.util.Rational compStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            report.put("aeCompensationStepEv", compStep == null ? null : compStep.toString());
+            boolean supportsCompensation = c.getAvailableCaptureRequestKeys()
+                    .contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
+            if (requestedNs == null &&
+                    (supportsCompensation && compRange != null ? !compRange.contains(requestedCompensation)
+                            : requestedCompensation != 0)) {
+                finishRun("AE compensation is outside the advertised range");
+                return;
+            }
             if (timedAutoBracket) {
-                if (compRange==null || !compRange.contains(shortCompensation) || !compRange.contains(longCompensation)) {
+                if (!supportsCompensation || compRange==null || !compRange.contains(shortCompensation) || !compRange.contains(longCompensation)) {
                     finishRun("AE bracket steps are outside the range advertised by the camera");
                     return;
                 }
@@ -558,7 +715,7 @@ public final class ProbeActivity extends Activity {
                 trial.compensationBase=shortCompensation;
                 trial.recipe=recipe;
             } else if(aeLadder) {
-                if(compRange==null || compRange.getLower().equals(compRange.getUpper())) { finishRun("AE compensation steps unavailable"); return; }
+                if(!supportsCompensation || compRange==null || compRange.getLower().equals(compRange.getUpper())) { finishRun("AE compensation steps unavailable"); return; }
                 aeSchedule=new ArrayList<>(); int low=compRange.clamp(-3), high=compRange.clamp(3); int base=compRange.clamp(0);
                 int[] levels={base,low,high,base}; for(int level:levels) for(int i=0;i<5;i++) aeSchedule.add(level);
             }
@@ -710,7 +867,7 @@ public final class ProbeActivity extends Activity {
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(Build.FINGERPRINT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         StringBuilder text = new StringBuilder(); for (byte b : digest) text.append(String.format(java.util.Locale.ROOT, "%02x", b & 255)); return text.toString();
     }
-    private void configure(int g) { CameraCaptureSession s=session; try { report.put("configured",true); CaptureRequest.Builder b=device.createCaptureRequest(repeating?CameraDevice.TEMPLATE_PREVIEW:CameraDevice.TEMPLATE_STILL_CAPTURE); b.addTarget(reader.getSurface()); if (previewSurface != null) b.addTarget(previewSurface); applyBaseline(b); if (requestedNs != null) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF); b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,requestedNs); b.set(CaptureRequest.SENSOR_SENSITIVITY,requestedIso); if(requestedFrameNs!=null) b.set(CaptureRequest.SENSOR_FRAME_DURATION,requestedFrameNs); } else { b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, requestedCompensation); } b.setTag(repeating?"repeat":"still"); CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback() {
+    private void configure(int g) { CameraCaptureSession s=session; try { report.put("configured",true); CaptureRequest.Builder b=device.createCaptureRequest(repeating?CameraDevice.TEMPLATE_PREVIEW:CameraDevice.TEMPLATE_STILL_CAPTURE); b.addTarget(reader.getSurface()); if (previewSurface != null) b.addTarget(previewSurface); applyBaseline(b); if (requestedNs != null) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF); b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,requestedNs); b.set(CaptureRequest.SENSOR_SENSITIVITY,requestedIso); if(requestedFrameNs!=null) b.set(CaptureRequest.SENSOR_FRAME_DURATION,requestedFrameNs); } else if (cameraCharacteristics.getAvailableCaptureRequestKeys().contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)) { b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, requestedCompensation); } b.setTag(repeating?"repeat":"still"); CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback() {
             @Override public void onCaptureStarted(CameraCaptureSession ss, CaptureRequest request, long timestamp, long frameNumber) { if(g==generation) { if (firstStartNs==null) { firstStartNs=timestamp; firstReceiptNs=SystemClock.elapsedRealtimeNanos(); if (repeating || timedShot) worker.postDelayed(() -> stopAndDrain(g,false),windowNs/1_000_000L); } started++; if(!draining) { outstandingStarts.add(frameNumber); while(outstandingStarts.size()>512) { outstandingStarts.remove(outstandingStarts.iterator().next()); startLedgerEvictions++; } } starts.put(frameNumber, timestamp); while (starts.size() > 64) starts.remove(starts.keySet().iterator().next()); } }
             @Override public void onCaptureSequenceCompleted(CameraCaptureSession ss, int sequenceId, long frameNumber) { if(g==generation) completedSequences++; }
             @Override public void onCaptureSequenceAborted(CameraCaptureSession ss, int sequenceId) { if(g==generation) abortedSequences++; }
@@ -899,7 +1056,8 @@ public final class ProbeActivity extends Activity {
         if(lifecycle.stop(SystemClock.elapsedRealtimeNanos())!=ch.lkmc.shutterweave.core.CaptureAction.STOP_REPEATING) return;
         stopSnapshot=new java.util.HashSet<>(outstandingStarts);
         collectionStoppedAt=SystemClock.elapsedRealtimeNanos();
-        show("Stopping; draining in-flight frames…");
+        if (handsetStage != null) showHandsetProgress("Draining in-flight frames.");
+        else show("Stopping; draining in-flight frames…");
         draining=true;
         if (session!=null) try { if (repeating) session.stopRepeating(); } catch (CameraAccessException | IllegalStateException ignored) { }
         String outcome=userStopped ? "Stopped early; partial result" : "Capture window complete";
@@ -1312,7 +1470,8 @@ public final class ProbeActivity extends Activity {
         if(sample.start==null) startMissing++; else if(sample.start.longValue()!=ts) startMismatch++; lastPairNs=now;
         if ((repeating || timedShot) && now-lastProgressNs >= 1_000_000_000L) { lastProgressNs=now; double elapsed=(now-firstReceiptNs)/1_000_000_000.0; Long integrated=trial==null ? null : trial.verifiedNs;
             String value=integrated==null ? "unverified" : String.format(Locale.ROOT,"%.2f s",integrated/1e9);
-            show(String.format(Locale.ROOT,"Elapsed %.1f s; matched %d; dropped or evicted %d. Verified integration: %s.",elapsed,pairs,drops+(trial==null?0:trial.skipped),value)); }
+            if (handsetStage != null) showHandsetProgress(pairs + " matched frames.");
+            else show(String.format(Locale.ROOT,"Elapsed %.1f s; matched %d; dropped or evicted %d. Verified integration: %s.",elapsed,pairs,drops+(trial==null?0:trial.skipped),value)); }
         if (image.ownsPixels() && trial != null) submitTrial(ts, image, trial, generation, sample); else if (trial != null) trial.skipped++; if (image.planes != null && retainSample) { try { image.layout.put("sensorTimestampNs",ts); image.layout.put("frameNumber",result.getFrameNumber()); image.layout.put("sequenceId",result.getSequenceId()); } catch (JSONException ignored) {} matchedSample=image; matchedResult=result; matchedCharacteristics=cameraCharacteristics; } try { JSONObject f=new JSONObject(); f.put("timestampNs",ts); f.put("frame",result.getFrameNumber()); f.put("sequenceId",result.getSequenceId()); f.put("captureStartedTimestampNs",sample.start); f.put("resultArrivalElapsedNs",sample.arrival); f.put("rollingShutterSkewNs",result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)); f.put("dynamicWhiteLevel",result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)); float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL); if(black!=null) { JSONArray levels=new JSONArray(); for(float value:black) if(Float.isFinite(value)) levels.put((double)value); else levels.put(JSONObject.NULL); f.put("dynamicBlackLevel",levels); } f.put("tag",reportTag(result.getRequest())); f.put("requestedExposureNs",result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME)); f.put("requestedIso",result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)); f.put("requestedAeCompensation",result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("imageArrivalElapsedNs",image.arrival); if(!drainOnly && !timedShot) { f.put("sampleMeanCode",image.mean); f.put("centerHalfPatchSites",image.patchSites); if(image.gridPatchSites!=null) f.put("gridPatchSites",image.gridPatchSites); } if (format==ImageFormat.RAW_SENSOR && !drainOnly && !timedShot) { JSONArray siteMeans=new JSONArray(); for (double v : image.cfaMeans) siteMeans.put(v); f.put("sampleCfaSiteMeans",siteMeans); } f.put("output",format==ImageFormat.RAW_SENSOR?"raw":"yuv"); f.put("activePhysicalCamera",result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)); f.put("rowStride",image.row); f.put("pixelStride",image.pixel); f.put("cropLeft",image.left); f.put("cropTop",image.top); f.put("cropWidth",image.width); f.put("cropHeight",image.height); f.put("exposureNs",result.get(CaptureResult.SENSOR_EXPOSURE_TIME)); f.put("sensitivity",result.get(CaptureResult.SENSOR_SENSITIVITY)); f.put("frameDurationNs",result.get(CaptureResult.SENSOR_FRAME_DURATION)); f.put("aeCompensation",result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("awbMode",result.get(CaptureResult.CONTROL_AWB_MODE)); f.put("aeMode",result.get(CaptureResult.CONTROL_AE_MODE)); f.put("aeLocked",result.get(CaptureResult.CONTROL_AE_LOCK)); f.put("postRawSensitivityBoost",result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)); JSONArray frames=report.getJSONArray("frames"); if(frames.length()<4096) frames.put(f); else reportFramesOmitted++; } catch(JSONException ignored) {} if (!draining && repeatLadder && acceptedStageFrames==4) {
             int token=generation;
             repeatBlock++;
@@ -1346,7 +1505,21 @@ public final class ProbeActivity extends Activity {
             finishing.elapsedCaptureNs=firstReceiptNs==0 ? 0 :
                     Math.min(windowNs,Math.max(0,stopped-firstReceiptNs));
             finishing.completedWindow="Capture window complete".equals(message) && startMismatch==0 && activePhysicalIds.size()<=1;
-        } try { if(report!=null) { report.put("status",message); report.put("matched",pairs); report.put("pairedDelivery",pairs>0); report.put("unmatchedImages",(pairer==null?0:pairer.pendingImages())); report.put("unmatchedResults",(pairer==null?0:pairer.pendingResults())); report.put("evicted",drops); report.put("failures",failures); report.put("injectedImagesDiscarded",injectedImages); report.put("injectedResultsDiscarded",injectedResults); report.put("debugSlowConsumer",fakeSlowConsumer); report.put("fastDrainOnly",drainOnly); report.put("elapsedAppNs",SystemClock.elapsedRealtimeNanos()-runStartNs); report.put("maxSampleAndCopyNs",maxSampleNs); report.put("maxSamplingWithoutCopyNs",maxDrainNs); report.put("maxOwnedCopyNs",maxCopyNs); report.put("ownedPoolHighWater",ownedHighWater); report.put("maxObservedJavaHeapUsedBytes",maxJavaUsed); report.put("nativeHeapBytesAtFinish",android.os.Debug.getNativeHeapAllocatedSize()); report.put("thermalStatusAtFinish",((android.os.PowerManager)getSystemService(POWER_SERVICE)).getCurrentThermalStatus()); report.put("bufferLost",bufferLost); report.put("frameRecordsOmitted",reportFramesOmitted); report.put("startLedgerEvictions",startLedgerEvictions); report.put("captureStartMissing",startMissing); report.put("captureStartMismatch",startMismatch); report.put("activePhysicalIds",new JSONArray(activePhysicalIds)); report.put("activePhysicalIdMissing",missingPhysicalId); report.put("physicalLensSwitchObserved",activePhysicalIds.size()>1); report.put("outsideWindow",outsideWindow); report.put("firstStartNs",firstStartNs); report.put("integration", "unverified"); report.put("started",started); report.put("sequencesCompleted",completedSequences); report.put("sequencesAborted",abortedSequences); report.put("qualification","unverified"); } } catch(JSONException ignored) {} String summary=message + "\nMatched: " + pairs + "  unmatched images: " + (pairer==null?0:pairer.pendingImages()) + "  unmatched results: " + (pairer==null?0:pairer.pendingResults()) + "  evicted: " + drops + "  failures: " + failures + "\nAll modes remain unverified."; closeResources();
+        } try { if(report!=null) { report.put("status",message); report.put("matched",pairs); report.put("pairedDelivery",pairs>0); report.put("unmatchedImages",(pairer==null?0:pairer.pendingImages())); report.put("unmatchedResults",(pairer==null?0:pairer.pendingResults())); report.put("evicted",drops); report.put("failures",failures); report.put("injectedImagesDiscarded",injectedImages); report.put("injectedResultsDiscarded",injectedResults); report.put("debugSlowConsumer",fakeSlowConsumer); report.put("fastDrainOnly",drainOnly); report.put("elapsedAppNs",SystemClock.elapsedRealtimeNanos()-runStartNs); report.put("maxSampleAndCopyNs",maxSampleNs); report.put("maxSamplingWithoutCopyNs",maxDrainNs); report.put("maxOwnedCopyNs",maxCopyNs); report.put("ownedPoolHighWater",ownedHighWater); report.put("maxObservedJavaHeapUsedBytes",maxJavaUsed); report.put("nativeHeapBytesAtFinish",android.os.Debug.getNativeHeapAllocatedSize()); report.put("thermalStatusAtFinish",((android.os.PowerManager)getSystemService(POWER_SERVICE)).getCurrentThermalStatus()); report.put("bufferLost",bufferLost); report.put("frameRecordsOmitted",reportFramesOmitted); report.put("startLedgerEvictions",startLedgerEvictions); report.put("captureStartMissing",startMissing); report.put("captureStartMismatch",startMismatch); report.put("activePhysicalIds",new JSONArray(activePhysicalIds)); report.put("activePhysicalIdMissing",missingPhysicalId); report.put("physicalLensSwitchObserved",activePhysicalIds.size()>1); report.put("outsideWindow",outsideWindow); report.put("firstStartNs",firstStartNs); report.put("integration", "unverified"); report.put("started",started); report.put("sequencesCompleted",completedSequences); report.put("sequencesAborted",abortedSequences); report.put("qualification","unverified"); } } catch(JSONException ignored) {} String summary=message + "\nMatched: " + pairs + "  unmatched images: " + (pairer==null?0:pairer.pendingImages()) + "  unmatched results: " + (pairer==null?0:pairer.pendingResults()) + "  evicted: " + drops + "  failures: " + failures + "\nAll modes remain unverified.";
+        if (handsetStage != null) {
+            HandsetStage finished = handsetStage;
+            handsetReports.put(finished.fileName, report.toString());
+            if (finished == HandsetStage.DELIVERY && !handsetInterrupted) {
+                closeResources(() -> {
+                    if (handsetStage == finished) startHandsetStage(HandsetStage.COMPENSATION);
+                });
+            } else {
+                closeResources();
+                saveHandsetReports();
+            }
+            return;
+        }
+        closeResources();
         if(profileKey!=null) try {
             java.util.EnumMap<ch.lkmc.shutterweave.core.CaptureMode,ch.lkmc.shutterweave.core.ModeEvidence> evidence=new java.util.EnumMap<>(ch.lkmc.shutterweave.core.CaptureMode.class);
             for(ch.lkmc.shutterweave.core.CaptureMode mode:ch.lkmc.shutterweave.core.CaptureMode.values()) evidence.put(mode,new ch.lkmc.shutterweave.core.ModeEvidence(ch.lkmc.shutterweave.core.QualificationState.UNVERIFIED,"Delivery trial alone does not establish response, timing, or scene acceptance. Complete the device protocol."));
@@ -1371,5 +1544,30 @@ public final class ProbeActivity extends Activity {
                 }
             }, FINISH_DEADLINE_MS);
         } show(summary); runOnUiThread(() -> { if (finishing == null && !running) run.setEnabled(true); getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }); }
-    private void closeResources() { generation++; if(pairer!=null) { pairer.reset(generation); pairer=null; } if(cameraOwner!=null) { cameraOwner.close(); cameraOwner=null; } session=null; device=null; if(reader!=null) { reader.close(); reader=null; } if(previewSurface!=null) { previewSurface.release(); previewSurface=null; } }
+    private void closeResources() { closeResources(null); }
+
+    private void closeResources(Runnable afterClose) {
+        generation++;
+        if (pairer != null) {
+            pairer.reset(generation);
+            pairer = null;
+        }
+        if (cameraOwner != null) {
+            if (afterClose == null) cameraOwner.close();
+            else cameraOwner.closeThen(afterClose);
+            cameraOwner = null;
+        } else if (afterClose != null) {
+            worker.post(afterClose);
+        }
+        session = null;
+        device = null;
+        if (reader != null) {
+            reader.close();
+            reader = null;
+        }
+        if (previewSurface != null) {
+            previewSurface.release();
+            previewSurface = null;
+        }
+    }
 }

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the capture and gallery path on an already running Android emulator."""
 import argparse
+import io
+import json
 import re
 import subprocess
 import time
 from pathlib import Path
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
 PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
@@ -66,6 +69,30 @@ class Smoke:
             self.click("SAVE SDR JPEG", completed)
             self.expect("SDR JPEG saved")
 
+    def handset_test(self):
+        self.call("install", "-r", "-g", str(APK))
+        self.call("shell", "am", "force-stop", PACKAGE)
+        self.call("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
+        self.click("RUN HANDSET TEST")
+        nodes = self.expect("Handset test saved.")
+        status = next(n.get("text") for n in nodes if "Handset test saved." in n.get("text", ""))
+        name = re.search(r"Shutterweave-handset-\d+\.zip", status).group()
+        contents = subprocess.check_output(
+            [*self.adb, "exec-out", "cat", f"/sdcard/Download/{name}"], timeout=30
+        )
+        with ZipFile(io.BytesIO(contents)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            expected = ["01-yuv-repeating.json", "02-yuv-ae-compensation.json"]
+            if archive.testzip() is not None or manifest["interrupted"] or manifest["reports"] != expected:
+                raise RuntimeError(f"Incomplete handset ZIP: {manifest}")
+            delivery, compensation = (json.loads(archive.read(file)) for file in expected)
+        if delivery["pattern"] != "repeating" or not delivery["fastDrainOnly"] or delivery["matched"] < 2:
+            raise RuntimeError(f"Repeating probe failed: {delivery['status']}")
+        if (compensation["pattern"] != "ae_ladder" or compensation["fastDrainOnly"]
+                or not any(frame.get("gridPatchSites") for frame in compensation["frames"])):
+            raise RuntimeError(f"AE ladder probe failed: {compensation['status']}")
+        print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs")
+
     def run(self):
         self.call("wait-for-device")
         self.call("install", "-r", "-g", str(APK))
@@ -98,10 +125,14 @@ def main():
     parser.add_argument("serial", help="emulator serial from adb devices")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--endurance", action="store_true", help="follow with cold and warm 60-second shots")
+    parser.add_argument("--handset-test", action="store_true", help="verify the one-tap report ZIP")
     args = parser.parse_args()
     if not args.serial.startswith("emulator-"):
         parser.error("Use an Android emulator for this smoke test")
     smoke = Smoke(args.adb, args.serial)
+    if args.handset_test:
+        smoke.handset_test()
+        return
     smoke.run()
     if args.endurance:
         smoke.endurance()
