@@ -14,7 +14,7 @@ class CreativeTrails(private val width: Int, private val height: Int, private va
         }
         val shift=estimateTranslation(initial,frame,2,.15f,maxOf(1,width*height/3))
         if(shift==null || shift.error > .08) { rejected++; return }
-        accumulator!!.add(translate(frame,shift)); frames++
+        accumulator!!.add(if (shift.dx == 0 && shift.dy == 0) frame else translate(frame, shift)); frames++
     }
     fun render(): ByteArray = renderSdr(checkNotNull(accumulator) { "No trail frames" }.render())
 }

@@ -17,3 +17,14 @@ class HdrIntentTest {
         assertEquals(listOf(4,1,5,2,6,3),(0 until 6).map{rotated.getShort(it*8).toInt()})
     }
 }
+
+class PhotoGradeTest {
+    @kotlin.test.Test fun hdrBoostsHighlightsWithAlignedSdrBase() {
+        val result = gradeHdrPhoto(LinearFrame(2, 1, floatArrayOf(.25f, .25f, .25f, 1f, .5f, .25f),
+            booleanArrayOf(true, true)))
+        kotlin.test.assertEquals(floatToHalf(.25f), result.rgbaHalf.getShort(0))
+        kotlin.test.assertEquals(floatToHalf(4f), result.rgbaHalf.getShort(8))
+        kotlin.test.assertEquals(floatToHalf(2f), result.rgbaHalf.getShort(10))
+        kotlin.test.assertEquals(255, result.sdr[3].toInt() and 255)
+    }
+}

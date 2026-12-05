@@ -14,7 +14,10 @@ import java.util.function.Consumer;
 /** Foreground owner of a preview device and session; callbacks are on the main looper. */
 public final class PreviewController {
     private final Activity activity; private final TextureView view; private final Consumer<String> status;
-    private CameraDevice camera; private CameraCaptureSession session; private int generation; private boolean opening, foreground;
+    private CameraDevice camera; private CameraCaptureSession session;
+    private CaptureRequest.Builder previewRequest;
+    private boolean canFocus;
+    private int afMode; private int generation; private boolean opening, foreground;
     public PreviewController(Activity activity, TextureView view, Consumer<String> status) {
         this.activity=activity; this.view=view; this.status=status;
         view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
@@ -24,6 +27,22 @@ public final class PreviewController {
             public void onSurfaceTextureUpdated(SurfaceTexture t) { }
         });
     }
+    public void focusAndMeter() {
+        if (session==null || previewRequest==null) return;
+        try {
+            if (canFocus) {
+                previewRequest.set(CaptureRequest.CONTROL_AF_MODE, afMode);
+                previewRequest.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                session.capture(previewRequest.build(), null, null);
+                previewRequest.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            }
+            session.setRepeatingRequest(previewRequest.build(), null, null);
+            status.accept(canFocus ? "Focusing and metering the center of the preview…" : "Metering the preview…");
+        } catch (CameraAccessException | IllegalStateException e) {
+            status.accept("Focus or meter request failed. " + e.getMessage());
+        }
+    }
+
     public void resume() { foreground=true; open(); }
     public void pause() { foreground=false; close(); }
     public void open() {
@@ -32,7 +51,14 @@ public final class PreviewController {
         try {
             CameraManager manager=(CameraManager)activity.getSystemService(Activity.CAMERA_SERVICE); String id=CameraSelector.rearWide(manager);
             if(id==null) { opening=false; status.accept("No public rear camera found."); return; }
-            Size size=CameraSelector.previewSize(manager.getCameraCharacteristics(id));
+            CameraCharacteristics characteristics=manager.getCameraCharacteristics(id);
+            Size size=CameraSelector.previewSize(characteristics);
+            int[] availableAf=characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+            canFocus=availableAf!=null && java.util.Arrays.stream(availableAf).anyMatch(mode ->
+                    mode==CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE || mode==CaptureRequest.CONTROL_AF_MODE_AUTO);
+            afMode=availableAf!=null && java.util.Arrays.stream(availableAf).anyMatch(mode ->
+                    mode==CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ?
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CaptureRequest.CONTROL_AF_MODE_AUTO;
             manager.openCamera(id,new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice device) {
                     if(current!=generation || !foreground) { device.close(); return; }
@@ -44,7 +70,7 @@ public final class PreviewController {
                             public void onConfigured(CameraCaptureSession s) {
                                 if(current!=generation) { s.close(); return; }
                                 session=s;
-                                try { CaptureRequest.Builder b=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW); b.addTarget(surface); s.setRepeatingRequest(b.build(),null,null); status.accept("Rear camera " + id + " preview. Modes are unverified."); }
+                                try { CaptureRequest.Builder b=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW); b.addTarget(surface); previewRequest=b; s.setRepeatingRequest(b.build(),null,null); status.accept("Rear camera preview. Tap to focus and meter."); }
                                 catch(CameraAccessException | IllegalStateException e) { status.accept("Preview failed: " + e.getMessage()); close(); }
                             }
                             public void onConfigureFailed(CameraCaptureSession s) { s.close(); if(current==generation) { status.accept("Preview configuration failed."); close(); } }
@@ -57,5 +83,5 @@ public final class PreviewController {
             },null);
         } catch(CameraAccessException | SecurityException | IllegalStateException e) { opening=false; status.accept("Camera unavailable: " + e.getMessage()); }
     }
-    private void close() { generation++; opening=false; if(session!=null) { session.close(); session=null; } if(camera!=null) { camera.close(); camera=null; } }
+    private void close() { previewRequest=null; generation++; opening=false; if(session!=null) { session.close(); session=null; } if(camera!=null) { camera.close(); camera=null; } }
 }

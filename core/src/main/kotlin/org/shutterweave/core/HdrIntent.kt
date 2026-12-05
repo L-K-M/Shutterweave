@@ -53,3 +53,27 @@ fun rotateRgbaHalf(source:ByteBuffer,width:Int,height:Int,degrees:Int):ByteBuffe
     }
     return out
 }
+
+
+/** Scene-linear input with nominal RAW/short-bracket white at 1. HDR uses 4× diffuse white. */
+fun gradeHdrPhoto(frame: LinearFrame): HdrIntents {
+    val rgba = ByteBuffer.allocateDirect(Math.multiplyExact(frame.valid.size, 8)).order(ByteOrder.LITTLE_ENDIAN)
+    val sdr = ByteArray(frame.rgb.size)
+    for (p in frame.valid.indices) {
+        val at = p * 3
+        val maximum = maxOf(frame.rgb[at], frame.rgb[at + 1], frame.rgb[at + 2])
+        val usable = frame.valid[p] && maximum.isFinite() && maximum > 0f
+        // Keep ordinary tones at the same white reference. Stretch the highlight shoulder in HDR.
+        val shoulder = (maximum - .5f).coerceIn(0f, .5f) * 2f
+        val hdrScale = 1f + 3f * shoulder * shoulder
+        for (c in 0..2) {
+            val sample = if (usable && frame.rgb[at + c].isFinite()) frame.rgb[at + c].coerceAtLeast(0f) else 0f
+            val base = sample / maxOf(1f, maximum.takeIf { usable } ?: 1f)
+            sdr[at + c] = kotlin.math.round(linearToSrgb(base.toDouble()) * 255).toInt().toByte()
+            rgba.putShort(floatToHalf((sample * hdrScale).coerceAtMost(4f)))
+        }
+        rgba.putShort(floatToHalf(1f))
+    }
+    rgba.flip()
+    return HdrIntents(frame.width, frame.height, sdr, rgba)
+}
