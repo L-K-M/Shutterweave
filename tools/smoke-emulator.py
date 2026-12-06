@@ -14,22 +14,28 @@ PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
 
 HANDSET_SCHEMA = 2
-HANDSET_TIMEOUT_SECONDS = 200
+HANDSET_TIMEOUT_SECONDS = 285
+EARLY_STOP_STEM = "05-long-exposure-early-stop"
+TRAILS_STEM = "04-light-trails-static"
 HANDSET_REPORTS = [
     "01-long-exposure-first.json",
     "02-long-exposure-repeat.json",
     "03-night-hdr.json",
-    "04-yuv-repeating.json",
-    "05-yuv-ae-compensation.json",
+    TRAILS_STEM + ".json",
+    EARLY_STOP_STEM + ".json",
+    "06-yuv-repeating.json",
+    "07-yuv-ae-compensation.json",
 ]
 PHOTO_WINDOWS_NS = {
     "01-long-exposure-first": 60_000_000_000,
     "02-long-exposure-repeat": 60_000_000_000,
     "03-night-hdr": 10_000_000_000,
+    TRAILS_STEM: 60_000_000_000,
+    EARLY_STOP_STEM: 10_000_000_000,
 }
 ENDURANCE_REPORTS = HANDSET_REPORTS[:2]
-DELIVERY_REPORT = HANDSET_REPORTS[3]
-COMPENSATION_REPORT = HANDSET_REPORTS[4]
+DELIVERY_REPORT = HANDSET_REPORTS[-2]
+COMPENSATION_REPORT = HANDSET_REPORTS[-1]
 
 
 def verify_handset_compensation(report):
@@ -224,8 +230,11 @@ class Smoke:
             verify_jpeg(jpeg, photo)
             if report.get("windowNs") != window_ns:
                 raise RuntimeError(f"{report_name}: windowNs={report.get('windowNs')} expected {window_ns}")
-            if report.get("completedWindow") is not True:
+            completed = stem != EARLY_STOP_STEM
+            if report.get("completedWindow") is not completed:
                 raise RuntimeError(f"{report_name}: completedWindow={report.get('completedWindow')}")
+            if report.get("unresolvedAtShutdown") != 0:
+                raise RuntimeError(f"{report_name}: shutdown left frames pending")
             creative_frames = report.get("creativeFrames")
             if not isinstance(creative_frames, int) or creative_frames <= 0:
                 raise RuntimeError(f"{report_name}: creativeFrames={creative_frames}")
@@ -237,9 +246,18 @@ class Smoke:
             encode_ns = (report.get("jpegEncodeMeasurement") or {}).get("elapsedNs")
             if not isinstance(encode_ns, (int, float)) or encode_ns <= 0:
                 raise RuntimeError(f"{report_name}: jpegEncodeMeasurement.elapsedNs={encode_ns}")
-            print(f"{report_name}: windowNs={window_ns} completedWindow=true creativeFrames={creative_frames} "
+            print(f"{report_name}: windowNs={window_ns} completedWindow={completed} creativeFrames={creative_frames} "
                   f"peakMeasuredPssKb={peak_pss_kb} evidenceId={report.get('evidenceId')} "
                   f"archiveJpeg={photo} jpegEncodeNs={encode_ns} photoBytes={len(jpeg)}", flush=True)
+        early_stop = reports[EARLY_STOP_STEM + ".json"]
+        if (early_stop["status"] != "Stopped early; partial result"
+                or not 1_900_000_000 <= early_stop["elapsedCaptureNs"] < early_stop["windowNs"]):
+            raise RuntimeError(f"Unexpected early stop: {early_stop['status']}, {early_stop['elapsedCaptureNs']} ns")
+        trails = reports[TRAILS_STEM + ".json"]
+        if (trails.get("trialRecipe") != "experimental_trails"
+                or trails["creativeFrames"] < 2
+                or not 0 <= trails["trailPixels"] <= trails["outputWidth"] * trails["outputHeight"]):
+            raise RuntimeError("Static Light Trails stage did not report its accumulated pixels")
         endurance = [reports[report] for report in ENDURANCE_REPORTS]
         evidence_ids = [report.get("evidenceId") for report in endurance]
         if not all(isinstance(evidence, str) and evidence for evidence in evidence_ids) \

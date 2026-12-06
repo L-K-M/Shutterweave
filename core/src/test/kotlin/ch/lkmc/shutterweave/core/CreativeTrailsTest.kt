@@ -6,6 +6,7 @@ class CreativeTrailsTest {
         val y=ByteArray(16){ (48+it*8).toByte() }; val uv=ByteArray(4){128.toByte()}
         repeat(20) { t.add(y,uv,uv) }
         assertEquals(20,t.frames); assertEquals(0,t.rejected)
+        assertEquals(0,t.trailPixels)
         assertContentEquals(ByteArray(48){ y[it/3] },t.render())
     }
     @Test fun aSmallLightCanMoveAcrossASteadyPlainBackground() {
@@ -20,6 +21,7 @@ class CreativeTrailsTest {
             processor.add(background.copyOf().also { it[p] = 220.toByte() }, chroma, chroma)
         }
         assertEquals(9, processor.frames)
+        assertEquals(trail.size, processor.trailPixels)
         val expected = background.copyOf().also { luma -> trail.forEach { luma[it] = 220.toByte() } }
         assertContentEquals(ByteArray(expected.size * 3) { expected[it / 3] }, processor.render())
 

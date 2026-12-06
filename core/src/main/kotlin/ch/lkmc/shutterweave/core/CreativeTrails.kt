@@ -6,6 +6,7 @@ class CreativeTrails(private val width: Int, private val height: Int, private va
     private var accumulator: LightTrailAccumulator?=null
     var frames: Int=0; private set
     var rejected: Int=0; private set
+    val trailPixels: Int get() = accumulator?.trailPixels ?: 0
     fun add(y: ByteArray, u: ByteArray, v: ByteArray) {
         val frame=encodedRgbToLinear(width,height,yuv420ToRgb(width,height,left,top,y,u,v,range))
         val initial=reference

@@ -75,6 +75,7 @@ fun fuseBrackets(reference: LinearFrame, brackets: List<LinearFrame>, confidence
 class LightTrailAccumulator(private val background: LinearFrame, private val threshold: Float) {
     private val result = background.rgb.copyOf()
     private val best = FloatArray(background.valid.size)
+    val trailPixels: Int get() = best.count { it > 0f }
     init { require(threshold.isFinite() && threshold >= 0) }
     fun add(frame: LinearFrame) {
         require(frame.width == background.width && frame.height == background.height)
