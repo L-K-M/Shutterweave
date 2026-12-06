@@ -1007,7 +1007,8 @@ public final class ProbeActivity extends Activity {
                 String pattern = "photo-v1:" + photoMode + ":" + stackRecipe + values + ":preview=" + previewSize;
                 if (lensWarmup!=null) pattern+=LensWarmup.PROFILE_MARKER;
                 if (trial.useTrails) {
-                    pattern+=":threshold="+threshold+":registration=tripod-v1";
+                    pattern+=":threshold="+threshold+":registration=tripod-v1"+
+                            ch.lkmc.shutterweave.core.LightTrailAccumulator.PROFILE_MARKER;
                     report.put("trailThreshold",threshold);
                 }
                 profileKey = new ProfileKey(Build.MODEL, ReleaseProfileStore.firmwareDigest(), id,
@@ -1607,7 +1608,8 @@ public final class ProbeActivity extends Activity {
                 long finishStart=SystemClock.elapsedRealtimeNanos();
                 ch.lkmc.shutterweave.core.BracketPlan metered=owner.useHdr && owner.recipe!=StackRecipe.LONG_ONLY ?
                         owner.meterBrackets() : null;
-                ch.lkmc.shutterweave.core.HdrIntents merged=mayUseShortStack ? owner.hdr.fuseBracketsOrNull() : null;
+                ch.lkmc.shutterweave.core.CreativeHdrTrial.Fusion fusion=mayUseShortStack ? owner.hdr.fuseBrackets() : null;
+                ch.lkmc.shutterweave.core.HdrIntents merged=fusion==null ? null : fusion.getIntents();
                 boolean shortFallback=mayUseShortStack && merged==null;
                 CaptureWindow outputCollection=shortFallback ? owner.shortCollection : owner.collection;
                 if (shortFallback) {
@@ -1640,7 +1642,7 @@ public final class ProbeActivity extends Activity {
                     thumbnail.recycle();
                     if (owner.renderExpired) return;
                     JSONObject measurements=new JSONObject();
-                    putTrialMeasurements(measurements,owner,count,registrationRejected,startedInWindow,shortFallback,metered);
+                    putTrialMeasurements(measurements,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion);
                     if (owner.useHdr) {
                         measurements.put("registeredShortFrames",shortFrames);
                         measurements.put("registeredLongFrames",longFrames);
@@ -1668,7 +1670,7 @@ public final class ProbeActivity extends Activity {
                     trialHeight=owner.height;
                     trialRotation=owner.rotation;
                     try {
-                        if (report!=null) putTrialMeasurements(report,owner,count,registrationRejected,startedInWindow,shortFallback,metered);
+                        if (report!=null) putTrialMeasurements(report,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion);
                     } catch (JSONException ignored) {}
                     boolean qualified = owner.evidence != null && owner.completedWindow &&
                             owner.qualificationIssue == null && owner.error == null &&
@@ -1708,14 +1710,19 @@ public final class ProbeActivity extends Activity {
     }
 
     private static void putTrialMeasurements(JSONObject target, Trial owner, int count, int rejected,
-            int startedInWindow, boolean shortFallback, ch.lkmc.shutterweave.core.BracketPlan metered) throws JSONException {
+            int startedInWindow, boolean shortFallback, ch.lkmc.shutterweave.core.BracketPlan metered,
+            ch.lkmc.shutterweave.core.CreativeHdrTrial.Fusion fusion) throws JSONException {
         target.put("outputWidth",owner.width);
         target.put("outputHeight",owner.height);
         if (owner.useHdr) {
             target.put("outputRecipe",shortFallback ? StackRecipe.SHORT_ONLY.name() : owner.recipe.name());
             target.put("shortStackFallback",shortFallback);
             target.put("highlightSafeShort",metered!=null);
-            target.put("longShadowOverlap",!shortFallback && metered!=null && metered.getLong()!=null);
+            target.put("longShadowOverlap",metered!=null && metered.getLong()!=null);
+            if (fusion!=null) {
+                target.put("hdrFusionStatus",fusion.getStatus().name());
+                target.put("hdrMaximumExposureProductRatio",fusion.getExposureProductRatio());
+            }
         }
         target.put("creativeFrames",count);
         target.put("verifiedIntegrationNs",owner.verifiedNs);

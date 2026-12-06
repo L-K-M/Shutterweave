@@ -253,11 +253,23 @@ class Smoke:
         if (early_stop["status"] != "Stopped early; partial result"
                 or not 1_900_000_000 <= early_stop["elapsedCaptureNs"] < early_stop["windowNs"]):
             raise RuntimeError(f"Unexpected early stop: {early_stop['status']}, {early_stop['elapsedCaptureNs']} ns")
+        hdr = reports["03-night-hdr.json"]
+        fusion = hdr.get("hdrFusionStatus")
+        ratio = hdr.get("hdrMaximumExposureProductRatio")
+        if fusion not in {"FUSED", "MISSING_BRACKET", "INSUFFICIENT_EXPOSURE_SEPARATION", "REGISTRATION_FAILED"}:
+            raise RuntimeError(f"Unexpected HDR fusion status: {fusion}")
+        if hdr.get("outputRecipe") != ("BRACKETED" if fusion == "FUSED" else "SHORT_ONLY"):
+            raise RuntimeError(f"HDR output recipe disagrees with fusion status: {fusion}")
+        if fusion != "MISSING_BRACKET" and (not isinstance(ratio, (int, float)) or ratio <= 0):
+            raise RuntimeError(f"HDR fusion lacks an exposure product ratio: {ratio}")
+        print(f"03-night-hdr: fusion={fusion} maximumExposureProductRatio={ratio}", flush=True)
         trails = reports[TRAILS_STEM + ".json"]
         if (trails.get("trialRecipe") != "experimental_trails"
                 or trails["creativeFrames"] < 2
                 or not 0 <= trails["trailPixels"] <= trails["outputWidth"] * trails["outputHeight"]):
             raise RuntimeError("Static Light Trails stage did not report its accumulated pixels")
+        if ":trailComposite=subpixel-v1:" not in trails["profileIdentity"]["pattern"]:
+            raise RuntimeError("Light Trails report lacks the version of its brightness filter")
         searches = trails["trailRegistrationSearches"]
         translations = trails["trailTranslatedFrames"]
         rejected = trails["registrationRejected"]

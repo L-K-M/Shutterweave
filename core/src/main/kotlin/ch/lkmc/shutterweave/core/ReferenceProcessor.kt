@@ -71,12 +71,17 @@ fun fuseBrackets(reference: LinearFrame, brackets: List<LinearFrame>, confidence
     return LinearFrame(reference.width, reference.height, out, valid)
 }
 
-/** Whole-color maximum transient against a fixed, independently measured background. */
-class LightTrailAccumulator(private val background: LinearFrame, private val threshold: Float) {
+/** Whole-color maximum transient above a fixed reference background. */
+class LightTrailAccumulator(private val background: LinearFrame, threshold: Float) {
+    companion object {
+        const val PROFILE_MARKER = ":trailComposite=subpixel-v1"
+    }
+
+    init { require(threshold.isFinite() && threshold >= 0) }
     private val result = background.rgb.copyOf()
     private val best = FloatArray(background.valid.size)
+    private val minimumDelta = trailBrightnessFloor(background, threshold)
     val trailPixels: Int get() = best.count { it > 0f }
-    init { require(threshold.isFinite() && threshold >= 0) }
     fun add(frame: LinearFrame) {
         require(frame.width == background.width && frame.height == background.height)
         val earlier = background.rgb
@@ -93,7 +98,7 @@ class LightTrailAccumulator(private val background: LinearFrame, private val thr
             if (!red.isFinite() || !green.isFinite() || !blue.isFinite() ||
                 !oldRed.isFinite() || !oldGreen.isFinite() || !oldBlue.isFinite()) continue
             val delta = 0.2126f * (red - oldRed) + 0.7152f * (green - oldGreen) + 0.0722f * (blue - oldBlue)
-            if (delta > threshold && delta > best[p]) {
+            if (delta > minimumDelta[p] && delta > best[p]) {
                 best[p] = delta
                 result[i] = red
                 result[i + 1] = green
@@ -102,4 +107,35 @@ class LightTrailAccumulator(private val background: LinearFrame, private val thr
         }
     }
     fun render() = LinearFrame(background.width, background.height, result.copyOf(), background.valid.copyOf())
+}
+
+/** Bound the brightness a static edge could gain from half a pixel of residual shift per axis. */
+private fun trailBrightnessFloor(background: LinearFrame, threshold: Float): FloatArray {
+    val width = background.width
+    val luminance = FloatArray(background.valid.size) { p ->
+        val i = p * 3
+        if (background.valid[p]) {
+            .2126f * background.rgb[i] + .7152f * background.rgb[i + 1] + .0722f * background.rgb[i + 2]
+        } else Float.NaN
+    }
+    return FloatArray(luminance.size) { p ->
+        val x = p % width
+        val y = p / width
+        val center = luminance[p]
+        var brightest = center
+        for (dy in -1..1) {
+            val row = (y + dy).coerceIn(0, background.height - 1) * width
+            for (dx in -1..1) {
+                if (dx == 0 && dy == 0) continue
+                val column = (x + dx).coerceIn(0, width - 1)
+                val horizontal = luminance[y * width + column].takeIf(Float::isFinite) ?: center
+                val vertical = luminance[row + x].takeIf(Float::isFinite) ?: center
+                val diagonal = luminance[row + column].takeIf(Float::isFinite) ?: center
+                // A bilinear patch has its maximum at a corner of this half-pixel region.
+                val displaced = .25f * (center + horizontal + vertical + diagonal)
+                brightest = maxOf(brightest, displaced)
+            }
+        }
+        threshold + (brightest - center)
+    }
 }

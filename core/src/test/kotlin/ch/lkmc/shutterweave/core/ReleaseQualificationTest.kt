@@ -44,7 +44,7 @@ class ReleaseQualificationTest {
 
     @Test fun trailsRequireWitnessAndThePredictedWorstGap() {
         val trailKey = key.copy(requestPattern = key.requestPattern.replace("LONG_EXPOSURE", "LIGHT_TRAILS")
-            .replace(":physical=", ":registration=tripod-v1:physical="))
+            .replace(":physical=", ":registration=tripod-v1${LightTrailAccumulator.PROFILE_MARKER}:physical="))
         val trails = evidence.copy(
             key = trailKey, cold = run.copy(key = trailKey), warm = evidence.warm.copy(key = trailKey),
             mode = CaptureMode.LIGHT_TRAILS, integrationRequired = true,
@@ -52,6 +52,9 @@ class ReleaseQualificationTest {
             trail = TrailScene(100.0, 5_000_000, .7, 1.0, 2, 3)
         )
         assertEquals(QualificationState.QUALIFIED, trails.evaluate().state)
+        val oldKey = trailKey.copy(requestPattern = trailKey.requestPattern.replace(LightTrailAccumulator.PROFILE_MARKER, ""))
+        assertEquals(QualificationState.UNVERIFIED, trails.copy(key = oldKey,
+            cold = trails.cold.copy(key = oldKey), warm = trails.warm.copy(key = oldKey)).evaluate().state)
         assertEquals(10_100_000L, trails.effectiveExposure(10_000_000))
         assertEquals(QualificationState.UNVERIFIED, trails.copy(trail = trails.trail!!.copy(maximumGapNs = 20_000_000)).evaluate().state)
     }
