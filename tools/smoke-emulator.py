@@ -258,6 +258,16 @@ class Smoke:
                 or trails["creativeFrames"] < 2
                 or not 0 <= trails["trailPixels"] <= trails["outputWidth"] * trails["outputHeight"]):
             raise RuntimeError("Static Light Trails stage did not report its accumulated pixels")
+        searches = trails["trailRegistrationSearches"]
+        translations = trails["trailTranslatedFrames"]
+        rejected = trails["registrationRejected"]
+        processed = trails["creativeFrames"]
+        if not 0 <= translations + rejected <= searches <= processed - 1 + rejected:
+            raise RuntimeError("Static Light Trails stage reported inconsistent registration counts")
+        print(f"{TRAILS_STEM}: matched={trails['matched']} processed={processed} "
+              f"withoutCopy={trails['creativeFramesWithoutCopy']} rejected={rejected} "
+              f"searches={searches} translated={translations} trailPixels={trails['trailPixels']} "
+              f"meanProcessMs={trails['creativeProcessingTotalNs'] / (processed + rejected) / 1e6:.1f}", flush=True)
         endurance = [reports[report] for report in ENDURANCE_REPORTS]
         evidence_ids = [report.get("evidenceId") for report in endurance]
         if not all(isinstance(evidence, str) and evidence for evidence in evidence_ids) \

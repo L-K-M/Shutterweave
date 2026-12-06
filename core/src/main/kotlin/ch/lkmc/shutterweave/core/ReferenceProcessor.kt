@@ -79,12 +79,26 @@ class LightTrailAccumulator(private val background: LinearFrame, private val thr
     init { require(threshold.isFinite() && threshold >= 0) }
     fun add(frame: LinearFrame) {
         require(frame.width == background.width && frame.height == background.height)
+        val earlier = background.rgb
+        val next = frame.rgb
         for (p in background.valid.indices) {
             if (!background.valid[p] || !frame.valid[p]) continue
             val i = p * 3
-            if ((0..2).any { !frame.rgb[i + it].isFinite() || !background.rgb[i + it].isFinite() }) continue
-            val delta = 0.2126f * (frame.rgb[i] - background.rgb[i]) + 0.7152f * (frame.rgb[i+1] - background.rgb[i+1]) + 0.0722f * (frame.rgb[i+2] - background.rgb[i+2])
-            if (delta > threshold && delta > best[p]) { best[p] = delta; for (c in 0..2) result[i+c] = frame.rgb[i+c] }
+            val red = next[i]
+            val green = next[i + 1]
+            val blue = next[i + 2]
+            val oldRed = earlier[i]
+            val oldGreen = earlier[i + 1]
+            val oldBlue = earlier[i + 2]
+            if (!red.isFinite() || !green.isFinite() || !blue.isFinite() ||
+                !oldRed.isFinite() || !oldGreen.isFinite() || !oldBlue.isFinite()) continue
+            val delta = 0.2126f * (red - oldRed) + 0.7152f * (green - oldGreen) + 0.0722f * (blue - oldBlue)
+            if (delta > threshold && delta > best[p]) {
+                best[p] = delta
+                result[i] = red
+                result[i + 1] = green
+                result[i + 2] = blue
+            }
         }
     }
     fun render() = LinearFrame(background.width, background.height, result.copyOf(), background.valid.copyOf())

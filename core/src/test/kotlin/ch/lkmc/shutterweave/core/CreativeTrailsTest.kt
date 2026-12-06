@@ -1,6 +1,38 @@
 package ch.lkmc.shutterweave.core
 import kotlin.test.*
 class CreativeTrailsTest {
+    @Test fun matchesReferenceCompositeForChromaAndTranslatedFrames() {
+        val width = 35
+        val height = 27
+        val random = kotlin.random.Random(31)
+        val y = random.nextBytes(width * height)
+        val u = random.nextBytes((width + 1) / 2 * ((height + 1) / 2))
+        val v = random.nextBytes(u.size)
+        val shiftedY = ByteArray(y.size) { p -> if (p % width < 2) 16 else y[p - 2] }
+        val shiftedU = ByteArray(u.size) { p -> if (p % ((width + 1) / 2) == 0) -128 else u[p - 1] }
+        val shiftedV = ByteArray(v.size) { p -> if (p % ((width + 1) / 2) == 0) -128 else v[p - 1] }
+        for (range in YuvRange.entries) {
+            fun linear(luma: ByteArray, cb: ByteArray, cr: ByteArray) =
+                encodedRgbToLinear(width, height, yuv420ToRgb(width, height, 1, 1, luma, cb, cr, range))
+            val initial = linear(y, u, v)
+            val processor = CreativeTrails(width, height, 1, 1, range, .08f)
+            val reference = LightTrailAccumulator(initial, .08f)
+            processor.add(y, u, v)
+            assertContentEquals(renderSdr(initial), processor.render())
+            repeat(3) { step ->
+                val transient = shiftedY.copyOf().also { it[100 + step] = -1 }
+                processor.add(transient, shiftedU, shiftedV)
+                reference.add(translate(linear(transient, shiftedU, shiftedV), Translation(2, 0, 0.0, 0)))
+                assertContentEquals(renderSdr(reference.render()), processor.render())
+            }
+            assertEquals(4, processor.frames)
+            assertEquals(3, processor.searchedFrames)
+            assertEquals(3, processor.translatedFrames)
+            assertTrue(reference.trailPixels > 0)
+            assertEquals(reference.trailPixels, processor.trailPixels)
+        }
+    }
+
     @Test fun staticSceneDoesNotCreateTrail() {
         val t=CreativeTrails(4,4,0,0,YuvRange.FULL,.05f)
         val y=ByteArray(16){ (48+it*8).toByte() }; val uv=ByteArray(4){128.toByte()}

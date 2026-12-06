@@ -1627,6 +1627,8 @@ public final class ProbeActivity extends Activity {
                 int registrationRejected=owner.useTrails ? owner.trails.getRejected() :
                         owner.raw!=null ? owner.raw.getRejected() : owner.hdr!=null ? owner.hdr.getRejected() : 0;
                 int trailPixels=owner.useTrails ? owner.trails.getTrailPixels() : 0;
+                int trailSearches=owner.useTrails ? owner.trails.getSearchedFrames() : 0;
+                int trailTranslations=owner.useTrails ? owner.trails.getTranslatedFrames() : 0;
                 owner.accumulator=null;
                 owner.trails=null;
                 owner.hdr=null;
@@ -1643,7 +1645,11 @@ public final class ProbeActivity extends Activity {
                         measurements.put("registeredShortFrames",shortFrames);
                         measurements.put("registeredLongFrames",longFrames);
                     }
-                    if (owner.useTrails) measurements.put("trailPixels",trailPixels);
+                    if (owner.useTrails) {
+                        measurements.put("trailPixels",trailPixels);
+                        measurements.put("trailRegistrationSearches",trailSearches);
+                        measurements.put("trailTranslatedFrames",trailTranslations);
+                    }
                     long encodeStart=SystemClock.elapsedRealtimeNanos();
                     byte[] jpeg=encodeArchiveJpeg(rgb,owner);
                     measurements.put("archiveJpeg",testStage.photoName());

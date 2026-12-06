@@ -29,30 +29,42 @@ fun estimateTranslation(reference: LinearFrame, candidate: LinearFrame, radius: 
     if (maximum - minimum < .01) return null
     var best: Translation? = null
     var secondBest = Double.POSITIVE_INFINITY
-    for (dy in -radius..radius) for (dx in -radius..radius) {
+    val referenceRgb = reference.rgb
+    val candidateRgb = candidate.rgb
+    val referenceValid = reference.valid
+    val candidateValid = candidate.valid
+    fun score(dx: Int, dy: Int) {
+        val startX = (maxOf(0, -dx) + stride - 1) / stride * stride
+        val startY = (maxOf(0, -dy) + stride - 1) / stride * stride
+        val endX = width - maxOf(0, dx)
+        val endY = height - maxOf(0, dy)
+        if (startX >= endX || startY >= endY) return
+        val columns = (endX - startX + stride - 1) / stride
+        val rows = (endY - startY + stride - 1) / stride
+        val maxSamples = columns * rows
+        if (maxSamples < needed) return
         var error = 0.0
         var count = 0
-        for (y in 0 until height step stride) {
+        for (y in startY until endY step stride) {
             val yy = y + dy
-            if (yy !in 0 until height) continue
             val sourceRow = y * width
-            val candidateRow = yy * width
-            for (x in 0 until width step stride) {
-                val xx = x + dx
-                if (xx !in 0 until width) continue
+            val candidateRow = yy * width + dx
+            for (x in startX until endX step stride) {
                 val p = sourceRow + x
-                val q = candidateRow + xx
-                if (!reference.valid[p] || !candidate.valid[q]) continue
+                val q = candidateRow + x
+                if (!referenceValid[p] || !candidateValid[q]) continue
                 val a = p * 3
                 val b = q * 3
-                val residual = (abs(reference.rgb[a] - candidate.rgb[b]) +
-                    abs(reference.rgb[a + 1] - candidate.rgb[b + 1]) +
-                    abs(reference.rgb[a + 2] - candidate.rgb[b + 2])) / 3f
+                val residual = (abs(referenceRgb[a] - candidateRgb[b]) +
+                    abs(referenceRgb[a + 1] - candidateRgb[b + 1]) +
+                    abs(referenceRgb[a + 2] - candidateRgb[b + 2])) / 3f
                 if (residual.isFinite()) {
                     error += minOf(residual, residualCap)
                     count++
                 }
             }
+            // Even if every remaining sample has zero error, this shift cannot improve the top two.
+            if (error / maxSamples >= secondBest) return
         }
         if (count >= needed) {
             val mean = error / count
@@ -64,6 +76,10 @@ fun estimateTranslation(reference: LinearFrame, candidate: LinearFrame, radius: 
                 secondBest = minOf(secondBest, mean)
             }
         }
+    }
+    score(0, 0)
+    for (dy in -radius..radius) for (dx in -radius..radius) {
+        if (dx != 0 || dy != 0) score(dx, dy)
     }
     if (best != null && secondBest - best.error <= 1e-7) return null
     return best
