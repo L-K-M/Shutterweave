@@ -20,6 +20,7 @@ import java.nio.ByteBuffer;
 import ch.lkmc.shutterweave.core.TimestampPairer;
 import ch.lkmc.shutterweave.core.CaptureMode;
 import ch.lkmc.shutterweave.core.HandsetAeLadder;
+import ch.lkmc.shutterweave.core.LensWarmup;
 import ch.lkmc.shutterweave.core.StackRecipe;
 import ch.lkmc.shutterweave.core.TimedBrackets;
 import ch.lkmc.shutterweave.core.TimedAeBrackets;
@@ -90,6 +91,9 @@ public final class ProbeActivity extends Activity {
     private TimedBrackets timedBrackets;
     private TimedAeBrackets timedAeBrackets;
     private boolean timedShot, metering, timedAutoBracket;
+    private boolean logicalCamera, lensWarmupTimedOut;
+    private LensWarmup lensWarmup;
+    private static final long LENS_WARMUP_DEADLINE_MS = 2_500;
     private int shortCompensation, longCompensation;
     private int aeWarmupPairs;
     private boolean capturingPhoto;
@@ -399,8 +403,14 @@ public final class ProbeActivity extends Activity {
                         keys.contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) &&
                         range!=null && range.getLower()<range.getUpper() && step!=null && step.doubleValue()>0) {
                     int target=(int)Math.max(1,Math.min(Integer.MAX_VALUE,Math.round(1.5/step.doubleValue())));
-                    compensation.setText(Integer.toString(range.clamp(-target)));
-                    highAeInput.setText(Integer.toString(range.clamp(target)));
+                    int lower=range.clamp(-target);
+                    int upper=lower<0 && range.contains(0) ? 0 : range.clamp(target);
+                    if (lower>=upper) {
+                        lower=range.getLower();
+                        upper=range.getUpper();
+                    }
+                    compensation.setText(Integer.toString(lower));
+                    highAeInput.setText(Integer.toString(upper));
                     hdrPaths.add(HdrPath.AUTO_YUV);
                 }
             }
@@ -774,6 +784,9 @@ public final class ProbeActivity extends Activity {
         shotEvidence = null;
         captureResources = trialRequested ? new ch.lkmc.shutterweave.diagnostics.ResourceSampler() : null;
         metering = false;
+        logicalCamera=false;
+        lensWarmup=null;
+        lensWarmupTimedOut=false;
         collectionStoppedAt=0;
         Arrays.fill(yuvPool,null);
         Arrays.fill(yuvInUse,false);
@@ -827,6 +840,11 @@ public final class ProbeActivity extends Activity {
             CameraManager manager=(CameraManager)getSystemService(CAMERA_SERVICE); id=ch.lkmc.shutterweave.camera.CameraSelector.rearWide(manager);
             if (id==null) { finishRun("No rear camera"); return; }
             CameraCharacteristics c=manager.getCameraCharacteristics(id); cameraCharacteristics=c; Integer orientation=c.get(CameraCharacteristics.SENSOR_ORIENTATION); sensorDegrees=orientation==null?0:orientation; StreamConfigurationMap map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            logicalCamera=!c.getPhysicalCameraIds().isEmpty();
+            if (logicalCamera && repeating && !repeatLadder &&
+                    (handsetStage==HandsetStage.DELIVERY || timedShot && requestedNs==null)) {
+                lensWarmup=new LensWarmup();
+            }
             Size[] sizes=map == null ? null : map.getOutputSizes(format);
             report.put("advertised",sizes!=null && sizes.length>0);
             report.put("publicCameras", inventory(manager));
@@ -926,6 +944,7 @@ public final class ProbeActivity extends Activity {
                 String values = timedAutoBracket ? ":shortAE="+shortCompensation+":longAE="+longCompensation+":settling=ae-state-v1" :
                         ":short="+requestedNs+":long="+longNs+":iso="+requestedIso+":frame="+requestedFrameNs;
                 String pattern = "photo-v1:" + photoMode + ":" + stackRecipe + values + ":preview=" + previewSize;
+                if (lensWarmup!=null) pattern+=LensWarmup.PROFILE_MARKER;
                 if (trial.useTrails) {
                     pattern+=":threshold="+threshold+":registration=tripod-v1";
                     report.put("trailThreshold",threshold);
@@ -952,8 +971,8 @@ public final class ProbeActivity extends Activity {
             }
             JSONArray availableSizes = new JSONArray(); for (Size available : sizes) availableSizes.put(available.toString()); report.put("advertisedSizes",availableSizes);
             reader=ImageReader.newInstance(size.getWidth(),size.getHeight(),format,3);
-            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || (timedShot && firstStartNs==null && timedAeBrackets==null) ||
-                    (timedShot && firstStartNs!=null && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) {
+            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || ((timedShot || lensWarmup!=null) && firstStartNs==null && timedAeBrackets==null) ||
+                    ((timedShot || lensWarmup!=null) && firstStartNs!=null && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) {
                 owned.sensorTime=timestamp;
                 pairer.image(g, timestamp, SystemClock.elapsedRealtimeNanos(), owned);
             } } } catch (IllegalStateException e) { failures++; } },worker);
@@ -1025,16 +1044,36 @@ public final class ProbeActivity extends Activity {
         StringBuilder text = new StringBuilder(); for (byte b : digest) text.append(String.format(java.util.Locale.ROOT, "%02x", b & 255)); return text.toString();
     }
     private void configure(int g) { CameraCaptureSession s=session; try { report.put("configured",true); CaptureRequest.Builder b=device.createCaptureRequest(repeating?CameraDevice.TEMPLATE_PREVIEW:CameraDevice.TEMPLATE_STILL_CAPTURE); b.addTarget(reader.getSurface()); if (previewSurface != null) b.addTarget(previewSurface); applyBaseline(b); if (requestedNs != null) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF); b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,requestedNs); b.set(CaptureRequest.SENSOR_SENSITIVITY,requestedIso); if(requestedFrameNs!=null) b.set(CaptureRequest.SENSOR_FRAME_DURATION,requestedFrameNs); } else if (cameraCharacteristics.getAvailableCaptureRequestKeys().contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)) { b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, requestedCompensation); } b.setTag(repeating?"repeat":"still"); CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback() {
-            @Override public void onCaptureStarted(CameraCaptureSession ss, CaptureRequest request, long timestamp, long frameNumber) { if(g==generation) { if (firstStartNs==null && timedAeBrackets==null) { firstStartNs=timestamp; firstReceiptNs=SystemClock.elapsedRealtimeNanos(); if (repeating || timedShot) worker.postDelayed(() -> stopAndDrain(g,false),windowNs/1_000_000L); } started++; if(!draining) { outstandingStarts.add(frameNumber); while(outstandingStarts.size()>512) { outstandingStarts.remove(outstandingStarts.iterator().next()); startLedgerEvictions++; } } starts.put(frameNumber, timestamp); while (starts.size() > 64) starts.remove(starts.keySet().iterator().next()); } }
+            @Override public void onCaptureStarted(CameraCaptureSession ss, CaptureRequest request, long timestamp, long frameNumber) { if(g==generation && !metering) { if (firstStartNs==null && timedAeBrackets==null) { firstStartNs=timestamp; firstReceiptNs=SystemClock.elapsedRealtimeNanos(); if (repeating || timedShot) worker.postDelayed(() -> stopAndDrain(g,false),windowNs/1_000_000L); } started++; if(!draining) { outstandingStarts.add(frameNumber); while(outstandingStarts.size()>512) { outstandingStarts.remove(outstandingStarts.iterator().next()); startLedgerEvictions++; } } starts.put(frameNumber, timestamp); while (starts.size() > 64) starts.remove(starts.keySet().iterator().next()); } }
             @Override public void onCaptureSequenceCompleted(CameraCaptureSession ss, int sequenceId, long frameNumber) { if(g==generation) completedSequences++; }
             @Override public void onCaptureSequenceAborted(CameraCaptureSession ss, int sequenceId) { if(g==generation) abortedSequences++; }
-            @Override public void onCaptureCompleted(CameraCaptureSession ss,CaptureRequest request,TotalCaptureResult result) { if(g!=generation) return; if(fakeResultLoss) { injectedResults++; return; } Long ts=result.get(CaptureResult.SENSOR_TIMESTAMP); if(ts!=null) { long received=SystemClock.elapsedRealtimeNanos(); pairer.result(g, ts, received, new ResultSample(result, received, starts.remove(result.getFrameNumber()))); } else failures++; }
-            @Override public void onCaptureFailed(CameraCaptureSession ss,CaptureRequest request,CaptureFailure failure) { if(g==generation) { failures++; settleLostFrame(failure.getFrameNumber()); if(ladder && !repeatLadder) finishRun("Exposure ladder capture failed; partial report"); } }
-            @Override public void onCaptureBufferLost(CameraCaptureSession ss, CaptureRequest request, android.view.Surface target, long frameNumber) { if(g==generation && reader != null && target.equals(reader.getSurface())) {
+            @Override public void onCaptureCompleted(CameraCaptureSession ss, CaptureRequest request, TotalCaptureResult result) {
+                if (g!=generation) return;
+                if (metering) {
+                    if (!draining && observeLens(result)) startHandsetDeliveryMeasurement(g);
+                    return;
+                }
+                if (fakeResultLoss) { injectedResults++; return; }
+                Long timestamp=result.get(CaptureResult.SENSOR_TIMESTAMP);
+                if (timestamp==null) { failures++; return; }
+                if (lensWarmup!=null && (firstStartNs==null || timestamp<firstStartNs)) return;
+                long received=SystemClock.elapsedRealtimeNanos();
+                pairer.result(g,timestamp,received,new ResultSample(result,received,starts.remove(result.getFrameNumber())));
+            }
+            @Override public void onCaptureFailed(CameraCaptureSession ss,CaptureRequest request,CaptureFailure failure) { if(g==generation && !metering) { failures++; settleLostFrame(failure.getFrameNumber()); if(ladder && !repeatLadder) finishRun("Exposure ladder capture failed; partial report"); } }
+            @Override public void onCaptureBufferLost(CameraCaptureSession ss, CaptureRequest request, android.view.Surface target, long frameNumber) { if(g==generation && !metering && reader != null && target.equals(reader.getSurface())) {
                 bufferLost++;
                 settleLostFrame(frameNumber);
             } }
-        }; captureCallback=cb; if(timedShot && repeating && requestedNs==null) meterRepeating(g,b,cb); else if (repeatLadder) submitRepeatingLadder(g);
+        };
+            captureCallback=cb;
+            if (handsetStage==HandsetStage.DELIVERY && lensWarmup!=null) {
+                metering=true;
+                showHandsetProgress("Waiting for the active lens to settle.");
+                s.setRepeatingRequest(b.build(),cb,worker);
+                worker.postDelayed(() -> startHandsetDeliveryMeasurement(g),LENS_WARMUP_DEADLINE_MS);
+            } else if(timedShot && repeating && requestedNs==null) meterRepeating(g,b,cb);
+            else if (repeatLadder) submitRepeatingLadder(g);
             else if (burstSwitch) submitExposureBurst();
             else if (timedAeBrackets!=null) {
                 submitLadder(g);
@@ -1045,6 +1084,20 @@ public final class ProbeActivity extends Activity {
                 }, 5_000);
             } else if(ladder) submitLadder(g); else if(repeating) { s.setRepeatingRequest(b.build(),cb,worker); } else s.capture(b.build(),cb,worker);
         } catch(Exception e) { finishRun("Request failed: " + e); } }
+    private boolean observeLens(TotalCaptureResult result) {
+        if (lensWarmup==null) return true;
+        Long timestamp=result.get(CaptureResult.SENSOR_TIMESTAMP);
+        return timestamp!=null && lensWarmup.observe(timestamp,result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID));
+    }
+
+    private void startHandsetDeliveryMeasurement(int token) {
+        if (token!=generation || !metering || draining || handsetStage!=HandsetStage.DELIVERY) return;
+        lensWarmupTimedOut=!lensWarmup.getSettled();
+        // Leave the request in place. Restarting it can cause a second lens selection.
+        metering=false;
+        showHandsetProgress("Measuring matched frames.");
+    }
+
     private void meterRepeating(int token, CaptureRequest.Builder request,
             CameraCaptureSession.CaptureCallback callback) throws CameraAccessException {
         reportMeteringState("metering");
@@ -1054,15 +1107,18 @@ public final class ProbeActivity extends Activity {
         request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         CameraCaptureSession.CaptureCallback warmup = new CameraCaptureSession.CaptureCallback() {
             @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult result) {
+                if (token!=generation || !metering || draining) return;
+                boolean lensReady=observeLens(result);
                 Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
                 Integer awb = result.get(CaptureResult.CONTROL_AWB_STATE);
                 boolean aeReady = !aeLock || Objects.equals(ae, CaptureResult.CONTROL_AE_STATE_CONVERGED);
                 boolean awbReady = !awbLock || Objects.equals(awb, CaptureResult.CONTROL_AWB_STATE_CONVERGED);
-                if (aeReady && awbReady) startMeteredCapture(token, request, callback, aeLock, awbLock);
+                if (lensReady && aeReady && awbReady) startMeteredCapture(token, request, callback, aeLock, awbLock);
             }
         };
         session.setRepeatingRequest(request.build(), warmup, worker);
-        worker.postDelayed(() -> startMeteredCapture(token, request, callback, false, false), 1500);
+        worker.postDelayed(() -> startMeteredCapture(token, request, callback, false, false),
+                lensWarmup==null ? 1500 : LENS_WARMUP_DEADLINE_MS);
     }
 
     private void reportMeteringState(String state) {
@@ -1072,6 +1128,7 @@ public final class ProbeActivity extends Activity {
     private void startMeteredCapture(int token, CaptureRequest.Builder request,
             CameraCaptureSession.CaptureCallback callback, boolean aeLock, boolean awbLock) {
         if (token != generation || !metering || draining) return;
+        lensWarmupTimedOut=lensWarmup!=null && !lensWarmup.getSettled();
         metering = false;
         try {
             if (aeLock) request.set(CaptureRequest.CONTROL_AE_LOCK, true);
@@ -1762,6 +1819,17 @@ public final class ProbeActivity extends Activity {
             } catch (JSONException | NullPointerException ignored) {}
             captureResources = null;
         }
+        if (lensWarmup!=null && report!=null) {
+            try {
+                report.put("lensWarmup",new JSONObject()
+                        .put("durationNs",lensWarmup.getElapsedNs())
+                        .put("results",lensWarmup.getResults())
+                        .put("activePhysicalIds",new JSONArray(lensWarmup.getObservedIds()))
+                        .put("activePhysicalId",lensWarmup.getActiveId())
+                        .put("settled",lensWarmup.getSettled())
+                        .put("timedOut",lensWarmupTimedOut));
+            } catch (JSONException ignored) {}
+        }
         if (handsetAeLadder!=null && report!=null) {
             try { report.put("aeTimedOutBlocks",handsetAeLadder.getTimedOutBlocks()); } catch (JSONException ignored) {}
         }
@@ -1800,7 +1868,7 @@ public final class ProbeActivity extends Activity {
             ch.lkmc.shutterweave.core.ProfileKey scoped=new ch.lkmc.shutterweave.core.ProfileKey(base.getModel(),base.getFirmware(),base.getCamera(),base.getFormat(),base.getWidth(),base.getHeight(),base.getPreview(),base.getRequestPattern()+":physical="+physical);
             if (timedShot && report!=null) {
                 String label=activePhysicalIds.size()==1 && !missingPhysicalId ? physicalLabel(activePhysicalIds.iterator().next()) :
-                        activePhysicalIds.isEmpty() ? physicalLabel(null) : "mixed";
+                        activePhysicalIds.isEmpty() && !logicalCamera ? physicalLabel(null) : "mixed";
                 ProfileKey measured=new ProfileKey(base.getModel(),base.getFirmware(),base.getCamera(),
                         base.getFormat(),base.getWidth(),base.getHeight(),base.getPreview(),base.getRequestPattern()+":physical="+label);
                 report.put("profileIdentity",ReleaseProfileStore.identity(measured));
