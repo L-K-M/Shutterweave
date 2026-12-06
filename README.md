@@ -15,7 +15,7 @@ scripts/build.sh --clean --install
 
 The build script assembles the debug APK, runs unit tests and lint, and replays generated fixtures. Omit `--clean` for an incremental build or `--install` to skip ADB. When more than one device is connected, set `ANDROID_SERIAL` to the serial shown by `adb devices`.
 
-Use `scripts/build.sh --handset --install` to install the standalone **Shutterweave Handset Test** alongside a release-signed copy. It has the same capture workflows and can save a delivery and exposure report with **Run handset test**.
+Use `scripts/build.sh --handset --install` to install the standalone **Shutterweave Handset Test** alongside a release-signed copy. It has the same capture workflows. **Run handset test** saves two 60-second Long Exposure runs, a Night HDR trial, delivery and exposure reports, and the available photos in one ZIP.
 
 To prepare a local signed release, also install Android Build-Tools 36.0.0. Set `JAVA_HOME` to JDK 21 and use an existing release key. Provide the key password and store password through your environment or secret manager.
 

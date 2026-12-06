@@ -10,7 +10,6 @@ import ch.lkmc.shutterweave.core.PublishTransaction;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -18,7 +17,7 @@ import java.util.zip.ZipOutputStream;
 public final class HandsetArchive {
     private HandsetArchive() {}
 
-    public static Uri save(ContentResolver resolver, String name, Map<String, String> entries)
+    public static Uri save(ContentResolver resolver, String name, Map<String, byte[]> entries)
             throws IOException {
         return PublishTransaction.run(new PublishTransaction.Operations<Uri>() {
             @Override public Uri create() {
@@ -34,9 +33,9 @@ public final class HandsetArchive {
                 try (OutputStream raw = resolver.openOutputStream(uri, "w")) {
                     if (raw == null) throw new IOException("Could not open the report ZIP");
                     try (ZipOutputStream zip = new ZipOutputStream(raw)) {
-                        for (Map.Entry<String, String> entry : entries.entrySet()) {
+                        for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
                             zip.putNextEntry(new ZipEntry(entry.getKey()));
-                            zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                            zip.write(entry.getValue());
                             zip.closeEntry();
                         }
                     }

@@ -13,6 +13,24 @@ from zipfile import ZipFile
 PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
 
+HANDSET_SCHEMA = 2
+HANDSET_TIMEOUT_SECONDS = 200
+HANDSET_REPORTS = [
+    "01-long-exposure-first.json",
+    "02-long-exposure-repeat.json",
+    "03-night-hdr.json",
+    "04-yuv-repeating.json",
+    "05-yuv-ae-compensation.json",
+]
+PHOTO_WINDOWS_NS = {
+    "01-long-exposure-first": 60_000_000_000,
+    "02-long-exposure-repeat": 60_000_000_000,
+    "03-night-hdr": 10_000_000_000,
+}
+ENDURANCE_REPORTS = HANDSET_REPORTS[:2]
+DELIVERY_REPORT = HANDSET_REPORTS[3]
+COMPENSATION_REPORT = HANDSET_REPORTS[4]
+
 
 def verify_handset_compensation(report):
     if report["pattern"] != "ae_ladder" or report["fastDrainOnly"]:
@@ -52,6 +70,11 @@ def verify_handset_compensation(report):
         raise RuntimeError(f"Unexpected AE step order: {steps}")
 
 
+def verify_jpeg(data, name):
+    if len(data) < 4 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        raise RuntimeError(f"JPEG SOI/EOI check failed for {name}")
+
+
 class Smoke:
     def __init__(self, adb, serial):
         self.adb = [adb, "-s", serial]
@@ -64,15 +87,27 @@ class Smoke:
         xml = self.call("exec-out", "cat", "/sdcard/shutterweave-smoke.xml")
         return list(ElementTree.fromstring(xml).iter("node"))
 
-    def expect(self, text):
-        for _ in range(7):
+    def expect(self, text, timeout=None):
+        if timeout is None:
+            for _ in range(7):
+                try:
+                    nodes = self.nodes()
+                    if any(text in n.get("text", "") for n in nodes):
+                        return nodes
+                except (subprocess.CalledProcessError, ElementTree.ParseError):
+                    time.sleep(.25)
+            raise RuntimeError(f"Expected screen text {text!r}")
+        deadline = time.monotonic() + timeout
+        while True:
             try:
                 nodes = self.nodes()
                 if any(text in n.get("text", "") for n in nodes):
                     return nodes
             except (subprocess.CalledProcessError, ElementTree.ParseError):
-                time.sleep(.25)
-        raise RuntimeError(f"Expected screen text {text!r}")
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Expected screen text {text!r}")
+            time.sleep(.25)
 
     def click(self, text, nodes=None):
         for node in self.expect(text) if nodes is None else nodes:
@@ -145,26 +180,89 @@ class Smoke:
 
     def handset_test(self, package=PACKAGE, apk=APK):
         self.open(package, apk)
+        started = time.monotonic()
         self.click("RUN HANDSET TEST")
-        nodes = self.expect("Handset test saved.")
+        nodes = self.expect("Handset test saved.", timeout=HANDSET_TIMEOUT_SECONDS)
         status = next(n.get("text") for n in nodes if "Handset test saved." in n.get("text", ""))
-        name = re.search(r"Shutterweave-handset-\d+\.zip", status).group()
+        match = re.search(r"Shutterweave-handset-\d+\.zip", status)
+        if match is None:
+            raise RuntimeError(f"No handset ZIP name in status {status!r}")
+        name = match.group()
         contents = subprocess.check_output(
             [*self.adb, "exec-out", "cat", f"/sdcard/Download/{name}"], timeout=30
         )
         with ZipFile(io.BytesIO(contents)) as archive:
+            bad_crc = archive.testzip()
+            if bad_crc is not None:
+                raise RuntimeError(f"ZIP CRC check failed in {name}: {bad_crc}")
+            namelist = set(archive.namelist())
             manifest = json.loads(archive.read("manifest.json"))
-            expected = ["01-yuv-repeating.json", "02-yuv-ae-compensation.json"]
-            if archive.testzip() is not None or manifest["interrupted"] or manifest["reports"] != expected:
-                raise RuntimeError(f"Incomplete handset ZIP: {manifest}")
-            delivery, compensation = (json.loads(archive.read(file)) for file in expected)
+            if manifest.get("schema") != HANDSET_SCHEMA:
+                raise RuntimeError(f"Unsupported handset schema: {manifest.get('schema')}")
+            if manifest.get("interrupted") is not False:
+                raise RuntimeError(f"Interrupted handset test: {manifest}")
+            if manifest.get("reports") != HANDSET_REPORTS:
+                raise RuntimeError(f"Unexpected handset reports: {manifest.get('reports')}")
+            photos = manifest.get("photos")
+            if (not isinstance(photos, list)
+                    or sorted(Path(photo).stem for photo in photos) != sorted(PHOTO_WINDOWS_NS)):
+                raise RuntimeError(f"Handset photos missing or misnamed: {photos}")
+            for photo in photos:
+                if Path(photo).suffix.lower() != ".jpg":
+                    raise RuntimeError(f"Handset photo is not a JPG: {photo}")
+                if photo not in namelist:
+                    raise RuntimeError(f"Handset photo not bundled: {photo}")
+            reports = {report: json.loads(archive.read(report)) for report in HANDSET_REPORTS}
+            photo_data = {photo: archive.read(photo) for photo in photos}
+        print(f"{name}: schema={manifest['schema']} interrupted={manifest['interrupted']} "
+              f"reports={len(manifest['reports'])} photos={sorted(photos)} crc=ok", flush=True)
+        for stem, window_ns in PHOTO_WINDOWS_NS.items():
+            report_name = stem + ".json"
+            report = reports[report_name]
+            photo = next(p for p in photos if Path(p).stem == stem)
+            jpeg = photo_data[photo]
+            verify_jpeg(jpeg, photo)
+            if report.get("windowNs") != window_ns:
+                raise RuntimeError(f"{report_name}: windowNs={report.get('windowNs')} expected {window_ns}")
+            if report.get("completedWindow") is not True:
+                raise RuntimeError(f"{report_name}: completedWindow={report.get('completedWindow')}")
+            creative_frames = report.get("creativeFrames")
+            if not isinstance(creative_frames, int) or creative_frames <= 0:
+                raise RuntimeError(f"{report_name}: creativeFrames={creative_frames}")
+            peak_pss_kb = report.get("peakMeasuredPssKb")
+            if not isinstance(peak_pss_kb, (int, float)) or peak_pss_kb <= 0:
+                raise RuntimeError(f"{report_name}: peakMeasuredPssKb={peak_pss_kb}")
+            if report.get("archiveJpeg") != photo:
+                raise RuntimeError(f"{report_name}: archiveJpeg={report.get('archiveJpeg')} expected {photo}")
+            encode_ns = (report.get("jpegEncodeMeasurement") or {}).get("elapsedNs")
+            if not isinstance(encode_ns, (int, float)) or encode_ns <= 0:
+                raise RuntimeError(f"{report_name}: jpegEncodeMeasurement.elapsedNs={encode_ns}")
+            print(f"{report_name}: windowNs={window_ns} completedWindow=true creativeFrames={creative_frames} "
+                  f"peakMeasuredPssKb={peak_pss_kb} evidenceId={report.get('evidenceId')} "
+                  f"archiveJpeg={photo} jpegEncodeNs={encode_ns} photoBytes={len(jpeg)}", flush=True)
+        endurance = [reports[report] for report in ENDURANCE_REPORTS]
+        evidence_ids = [report.get("evidenceId") for report in endurance]
+        if not all(isinstance(evidence, str) and evidence for evidence in evidence_ids) \
+                or evidence_ids[0] == evidence_ids[1]:
+            raise RuntimeError(f"evidenceId not unique across endurance reports: {evidence_ids}")
+        if endurance[0].get("profileIdentity") != endurance[1].get("profileIdentity"):
+            raise RuntimeError("profileIdentity differs across endurance reports")
+        print(f"endurance: evidenceIds={evidence_ids} "
+              f"profileIdentity={json.dumps(endurance[0].get('profileIdentity'), sort_keys=True)}", flush=True)
+        delivery = reports[DELIVERY_REPORT]
         if delivery["pattern"] != "repeating" or not delivery["fastDrainOnly"] or delivery["matched"] < 2:
             raise RuntimeError(f"Repeating probe failed: {delivery['status']}")
+        print(f"{DELIVERY_REPORT}: pattern={delivery['pattern']} fastDrainOnly={delivery['fastDrainOnly']} "
+              f"matched={delivery['matched']} status={delivery.get('status')}", flush=True)
+        compensation = reports[COMPENSATION_REPORT]
         verify_handset_compensation(compensation)
+        print(f"{COMPENSATION_REPORT}: matched={compensation['matched']} "
+              f"aeTimedOutBlocks={compensation['aeTimedOutBlocks']} status={compensation.get('status')}", flush=True)
         self.click("SHARE ZIP")
         self.expect_chooser()
         self.call("shell", "input", "keyevent", "4")
-        print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs")
+        print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs, "
+              f"{len(photos)} photos, {time.monotonic() - started:.1f}s", flush=True)
 
     def run(self):
         self.call("wait-for-device")
