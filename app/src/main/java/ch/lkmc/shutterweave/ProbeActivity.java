@@ -1382,7 +1382,7 @@ public final class ProbeActivity extends Activity {
             if (g!=generation || !running || drainOutcome==null) return;
             pairer.expire(SystemClock.elapsedRealtimeNanos());
             completeDrain(g);
-        }, DRAIN_TIMEOUT_MS);
+        }, DRAIN_TIMEOUT_MS+1); // Handler scheduling rounds down to whole milliseconds.
     }
 
     private void completeDrainAfterCallback() {
