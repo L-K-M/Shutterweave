@@ -43,7 +43,8 @@ class ReleaseQualificationTest {
     }
 
     @Test fun trailsRequireWitnessAndThePredictedWorstGap() {
-        val trailKey = key.copy(requestPattern = key.requestPattern.replace("LONG_EXPOSURE", "LIGHT_TRAILS"))
+        val trailKey = key.copy(requestPattern = key.requestPattern.replace("LONG_EXPOSURE", "LIGHT_TRAILS")
+            .replace(":physical=", ":registration=tripod-v1:physical="))
         val trails = evidence.copy(
             key = trailKey, cold = run.copy(key = trailKey), warm = evidence.warm.copy(key = trailKey),
             mode = CaptureMode.LIGHT_TRAILS, integrationRequired = true,

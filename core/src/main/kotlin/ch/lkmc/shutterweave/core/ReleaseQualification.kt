@@ -105,6 +105,8 @@ data class ReleaseEvidence(
             return waiting("Use a capture report for the mode being qualified.")
         if (":shortAE=" in key.requestPattern && ":settling=ae-state-v1:" !in key.requestPattern)
             return waiting("Repeat the AE capture with exposure-settling verification.")
+        if (mode == CaptureMode.LIGHT_TRAILS && ":registration=tripod-v1:" !in key.requestPattern)
+            return waiting("Repeat the trail tests with the current registration algorithm.")
         if (cold.key != key || warm.key != key) return waiting("Endurance runs use a different capture profile.")
         if (cold.evidenceId.isBlank() || warm.evidenceId.isBlank() || cold.evidenceId == warm.evidenceId ||
             !cold.passes(limits) || !warm.passes(limits)) {

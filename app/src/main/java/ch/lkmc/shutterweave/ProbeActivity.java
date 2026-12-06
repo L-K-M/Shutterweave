@@ -927,7 +927,7 @@ public final class ProbeActivity extends Activity {
                         ":short="+requestedNs+":long="+longNs+":iso="+requestedIso+":frame="+requestedFrameNs;
                 String pattern = "photo-v1:" + photoMode + ":" + stackRecipe + values + ":preview=" + previewSize;
                 if (trial.useTrails) {
-                    pattern+=":threshold="+threshold;
+                    pattern+=":threshold="+threshold+":registration=tripod-v1";
                     report.put("trailThreshold",threshold);
                 }
                 profileKey = new ProfileKey(Build.MODEL, ReleaseProfileStore.firmwareDigest(), id,
@@ -1434,13 +1434,16 @@ public final class ProbeActivity extends Activity {
             if (owner.shortCollection!=null) owner.shortCollection.freeze();
             boolean mayUseShortStack=owner.shortCollection!=null && owner.hdr!=null && owner.hdr.getShortCount()>0;
             boolean empty=owner.useHdr ? !owner.hasBrackets() && !mayUseShortStack : owner.useTrails ?
-                    owner.trails==null || owner.trails.getFrames()==0 : owner.accumulator==null || owner.accumulator.getFrames()==0;
+                    owner.trails==null || owner.trails.getFrames()<2 : owner.accumulator==null || owner.accumulator.getFrames()==0;
             if (empty) {
-                int registered=owner.bracketFrameCount();
-                int rejected=owner.raw==null ? 0 : owner.raw.getRejected();
+                int registered=owner.trails==null ? owner.bracketFrameCount() : owner.trails.getFrames();
+                int rejected=owner.trails!=null ? owner.trails.getRejected() :
+                        owner.raw!=null ? owner.raw.getRejected() : owner.hdr!=null ? owner.hdr.getRejected() : 0;
                 String problem=owner.qualificationIssue!=null ? owner.qualificationIssue :
                         owner.error!=null ? String.valueOf(owner.error.getMessage()) :
                         owner.useHdr ? "Required HDR bracket missing. Registered frames: "+registered+", rejected: "+rejected :
+                        owner.useTrails && registered==1 ?
+                                "Only one frame aligned. Use a tripod and include a steady background with visible detail" :
                                 "No usable frames reached the processor";
                 owner.accumulator=null;
                 owner.trails=null;
