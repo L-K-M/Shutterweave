@@ -14,7 +14,6 @@ import android.net.Uri;
 import android.os.*;
 import android.util.Size;
 import android.view.View;
-import android.view.WindowInsets;
 import android.widget.*;
 import org.json.*;
 import java.nio.ByteBuffer;
@@ -23,6 +22,7 @@ import ch.lkmc.shutterweave.core.CaptureMode;
 import ch.lkmc.shutterweave.core.HandsetAeLadder;
 import ch.lkmc.shutterweave.core.StackRecipe;
 import ch.lkmc.shutterweave.core.TimedBrackets;
+import ch.lkmc.shutterweave.core.TimedAeBrackets;
 import ch.lkmc.shutterweave.camera.RawQuads;
 import ch.lkmc.shutterweave.imaging.RawHdrTrial;
 import ch.lkmc.shutterweave.export.HandsetArchive;
@@ -69,13 +69,30 @@ public final class ProbeActivity extends Activity {
     private RawCandidate storedRawCandidate;
     private ReleaseEvidence shotEvidence;
     private TextView photoHeading;
-    private Button hdrExportButton;
+    private Button hdrExportButton, sdrExportButton, photoStopButton, photoReportButton, linearExportButton;
+    private Button viewSavedButton, shareSavedButton, cancelPhotoButton;
     private Spinner recipeChoice, hdrFormatChoice, photoSizeChoice;
+    private final List<HdrPath> hdrPaths = new ArrayList<>();
+
+    private enum HdrPath {
+        RAW(5, "RAW Bayer"), MANUAL_YUV(4, "Processed YUV manual"), AUTO_YUV(6, "Processed YUV AE compensation");
+
+        final int option;
+        final String label;
+
+        HdrPath(int option, String label) {
+            this.option=option;
+            this.label=label;
+        }
+    }
     private RawQuads reusableQuads;
-    private EditText longExposureMs, diagnosticFrameMs, trailThresholdInput;
+    private EditText longExposureMs, highAeInput, diagnosticFrameMs, trailThresholdInput;
     private TimedBrackets timedBrackets;
+    private TimedAeBrackets timedAeBrackets;
     private boolean timedShot, metering, timedAutoBracket;
     private int shortCompensation, longCompensation;
+    private int aeWarmupPairs;
+    private boolean capturingPhoto;
     private boolean repeatLadder, burstSwitch;
     private int repeatBlock, repeatBlockPairs, acceptedStageFrames;
     private int burstFrameCount;
@@ -94,7 +111,7 @@ public final class ProbeActivity extends Activity {
     private int displayDegrees, sensorDegrees; private Uri lastPhoto; private ch.lkmc.shutterweave.core.HdrIntents hdrIntents; private volatile byte[] codecSmoke; private final java.util.concurrent.atomic.AtomicBoolean codecRunning=new java.util.concurrent.atomic.AtomicBoolean(); private volatile Trial trial; private long windowNs, firstReceiptNs, lastProgressNs, lastPairNs, runStartNs, maxSampleNs, maxDrainNs, maxCopyNs, maxJavaUsed; private int ownedHighWater; private Long firstStartNs; private int outsideWindow; private byte[] trialRgb; private int trialWidth, trialHeight, trialRotation;
     private static final class Trial {
         RawHdrTrial raw;
-        CaptureWindow collection;
+        CaptureWindow collection, shortCollection;
         boolean collectionAnchored;
         volatile Long verifiedNs;
         ReleaseEvidence evidence;
@@ -164,6 +181,7 @@ public final class ProbeActivity extends Activity {
         Button saveTrial = new Button(this); saveTrial.setText("Save experimental result JPEG"); saveTrial.setOnClickListener(v -> {
             byte[] rgb=trialRgb; if(rgb==null) { show("Run the experimental repeating average trial first."); return; }
             if (!exportingPhoto.compareAndSet(false,true)) { show("A JPEG export is already running."); return; }
+            show("Saving SDR JPEG…");
             int w=trialWidth,h=trialHeight,rotation=trialRotation; android.os.CancellationSignal cancel=new android.os.CancellationSignal(); exportCancellation=cancel; new Thread(() -> publishRgb(rgb,w,h,rotation,cancel), "average-export").start();
         }); root.addView(saveTrial);
         Button saveHdr = new Button(this); saveHdr.setText("Save experimental Ultra HDR result"); saveHdr.setOnClickListener(v -> {
@@ -173,6 +191,7 @@ public final class ProbeActivity extends Activity {
             }
             ch.lkmc.shutterweave.core.HdrIntents intents=hdrIntents; if(intents==null) { show("An experimental HDR result is required. Ultra HDR display is unverified."); return; }
             if(!exportingPhoto.compareAndSet(false,true)) { show("A JPEG export is already running."); return; }
+            show("Saving Ultra HDR JPEG…");
             android.os.CancellationSignal cancel=new android.os.CancellationSignal(); exportCancellation=cancel; int rotation=trialRotation; new Thread(() -> exportExperimentalHdr(intents,rotation,cancel),"hdr-export").start();
         }); root.addView(saveHdr);
         Button savePhoto = new Button(this); savePhoto.setText("Test JPEG export from retained YUV"); savePhoto.setOnClickListener(v -> {
@@ -206,7 +225,7 @@ public final class ProbeActivity extends Activity {
             configurePhotoScreen(root, controls, saveTrial, saveHdr, cancelExport, viewPhoto, stop, save, linear);
             return;
         }
-        ScrollView page = new ScrollView(this); page.addView(root); setContentView(page); show("Choose a delivery probe. An individual probe tests delivery and response for one stream.");
+        ScrollView page = new ScrollView(this); page.addView(root); SystemInsets.pad(page); setContentView(page); show("Choose a delivery probe. An individual probe tests delivery and response for one stream.");
     }
     private void configurePhotoScreen(LinearLayout root, LinearLayout exposureControls, Button savePhoto,
             Button saveHdr, Button cancelSave, Button viewPhoto, Button stop, Button reportButton, Button linear) {
@@ -249,26 +268,14 @@ public final class ProbeActivity extends Activity {
             String[] recipes = {"Bracketed stack", "Short-only control", "Long-only control"};
             recipeChoice.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, recipes));
             root.addView(recipeChoice);
-            hdrFormatChoice = new Spinner(this);
-            hdrFormatChoice.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
-                    new String[]{"RAW Bayer", "Processed YUV manual", "Processed YUV AE compensation"}));
-            hdrFormatChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long item) {
-                    boolean automatic=position==2;
-                    manual.setChecked(!automatic);
-                    exposureMs.setVisibility(automatic?View.GONE:View.VISIBLE);
-                    sensitivity.setVisibility(automatic?View.GONE:View.VISIBLE);
-                    compensation.setVisibility(automatic?View.VISIBLE:View.GONE);
-                    compensation.setContentDescription("Lower AE compensation steps");
-                    longExposureMs.setHint(automatic?"Higher AE steps":"Long ms");
-                    longExposureMs.setInputType(android.text.InputType.TYPE_CLASS_NUMBER |
-                            (automatic?android.text.InputType.TYPE_NUMBER_FLAG_SIGNED:0));
-                    if (automatic && ("40".contentEquals(longExposureMs.getText()) ||
-                            longExposureMs.getText().length()==0)) longExposureMs.setText("2");
-                }
-                @Override public void onNothingSelected(AdapterView<?> parent) {}
-            });
-            root.addView(hdrFormatChoice);
+            highAeInput = new EditText(this);
+            highAeInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER |
+                    android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+            highAeInput.setHint("Higher AE steps");
+            highAeInput.setContentDescription("Higher AE compensation steps");
+            highAeInput.setVisibility(View.GONE);
+            exposureControls.addView(highAeInput,new LinearLayout.LayoutParams(0,-2,1));
+            configureHdrPaths(root);
         } else if (trails) {
             trailsTrial.setChecked(true);
             trailThresholdInput=new EditText(this);
@@ -286,20 +293,20 @@ public final class ProbeActivity extends Activity {
         }
         if (storedEvidence==null) {
             photoSizeChoice=new Spinner(this);
-            photoSizeChoice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,
-                    new String[]{"Smallest advertised stream","Largest up to 0.4 MP","Largest up to 2 MP"}));
+            String[] sizes=hdr || trails
+                    ? new String[]{"Smallest advertised stream","Largest up to 0.4 MP"}
+                    : new String[]{"Smallest advertised stream","Largest up to 0.4 MP","Largest up to 2 MP"};
+            photoSizeChoice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,sizes));
             photoSizeChoice.setSelection(1);
-            if (hdr || trails) photoSizeChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long item) {
-                    if (position==2) photoSizeChoice.setSelection(1);
-                }
-                @Override public void onNothingSelected(AdapterView<?> parent) {}
-            });
             root.addView(photoSizeChoice);
         } else if (hdr) {
             ProfileKey key=storedEvidence.getKey();
             String pattern=key.getRequestPattern();
-            hdrFormatChoice.setSelection("RAW_SENSOR".equals(key.getFormat()) ? 0 : pattern.contains(":shortAE=") ? 2 : 1);
+            HdrPath verifiedPath="RAW_SENSOR".equals(key.getFormat()) ? HdrPath.RAW :
+                    pattern.contains(":shortAE=") ? HdrPath.AUTO_YUV : HdrPath.MANUAL_YUV;
+            int verifiedPosition=hdrPaths.indexOf(verifiedPath);
+            if (verifiedPosition>=0) hdrFormatChoice.setSelection(verifiedPosition);
+            else hdrPaths.clear();
             for (StackRecipe recipe : StackRecipe.values()) {
                 if (pattern.startsWith("photo-v1:NIGHT_HDR:"+recipe+":")) recipeChoice.setSelection(recipe.ordinal());
             }
@@ -309,32 +316,148 @@ public final class ProbeActivity extends Activity {
                     else if (entry.startsWith("long=")) longExposureMs.setText(String.valueOf(Long.parseLong(entry.substring(5))/1_000_000));
                     else if (entry.startsWith("iso=")) sensitivity.setText(entry.substring(4));
                     else if (entry.startsWith("shortAE=")) compensation.setText(entry.substring(8));
-                    else if (entry.startsWith("longAE=")) longExposureMs.setText(entry.substring(7));
+                    else if (entry.startsWith("longAE=")) highAeInput.setText(entry.substring(7));
                 } catch (NumberFormatException ignored) {}
             }
         }
         root.addView(withPreview);
         root.addView(seconds);
         run.setText("Start capture");
-        run.setOnClickListener(v -> startProbe(hdr ? (hdrFormatChoice.getSelectedItemPosition() == 0 ? 5 :
-                        hdrFormatChoice.getSelectedItemPosition()==2 ? 6 : 4) : 1,
+        run.setOnClickListener(v -> startProbe(hdr ? hdrPaths.get(hdrFormatChoice.getSelectedItemPosition()).option : 1,
                 photoSizeChoice==null ? 4 : photoSizeChoice.getSelectedItemPosition()));
         stop.setText("Stop capture");
         savePhoto.setText("Save SDR JPEG");
         saveHdr.setText("Save Ultra HDR test JPEG");
         viewPhoto.setText("View saved photo");
         cancelSave.setText("Cancel save");
+
+        photoStopButton=stop;
+        sdrExportButton=savePhoto;
+        viewSavedButton=viewPhoto;
+        cancelPhotoButton=cancelSave;
+        photoReportButton=reportButton;
+        linearExportButton=hdr ? linear : null;
+        shareSavedButton=new Button(this);
+        shareSavedButton.setText("Share saved photo");
+        shareSavedButton.setOnClickListener(v -> share(lastPhoto,"image/jpeg","Share photo"));
         root.addView(buttonRow(run,stop));
         root.addView(buttonRow(savePhoto,viewPhoto));
         if (hdr) {
             hdrExportButton=saveHdr;
-            saveHdr.setVisibility(storedEvidence==null || storedEvidence.getUltraHdrFileAndDisplayPassed() ? View.VISIBLE : View.GONE);
             root.addView(buttonRow(saveHdr,linear));
         }
-        root.addView(buttonRow(cancelSave,reportButton));
+        root.addView(buttonRow(shareSavedButton,reportButton));
+        root.addView(cancelSave);
+        SystemInsets.pad(root);
         setContentView(root);
-        show(storedEvidence==null ? "Unverified trial. Use a tripod. The running result appears after the first usable frame." :
-                "Using the tested stream size and capture settings.");
+
+        if (hdr && hdrPaths.isEmpty()) {
+            run.setEnabled(false);
+            show("This camera has no compatible exposure controls for Night HDR. Choose Long Exposure or Light Trails.");
+        } else if (storedEvidence!=null) {
+            if (hdr) {
+                for (View control : new View[]{hdrFormatChoice,recipeChoice,exposureMs,longExposureMs,sensitivity,compensation,highAeInput}) {
+                    control.setEnabled(false);
+                }
+            }
+            show("Using the tested stream size and capture settings.");
+        } else {
+            show("Use a tripod. This trial uses the settings below.");
+        }
+    }
+
+    private void configureHdrPaths(LinearLayout root) {
+        hdrFormatChoice=new Spinner(this);
+        try {
+            CameraManager manager=getSystemService(CameraManager.class);
+            String rear=ch.lkmc.shutterweave.camera.CameraSelector.rearWide(manager);
+            if (rear!=null) {
+                CameraCharacteristics c=manager.getCameraCharacteristics(rear);
+                StreamConfigurationMap streams=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                List<CaptureRequest.Key<?>> keys=c.getAvailableCaptureRequestKeys();
+                int[] aeModes=c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
+                boolean manualAvailable=keys.contains(CaptureRequest.SENSOR_EXPOSURE_TIME) &&
+                        keys.contains(CaptureRequest.SENSOR_SENSITIVITY) && aeModes!=null &&
+                        Arrays.stream(aeModes).anyMatch(ae -> ae==CaptureRequest.CONTROL_AE_MODE_OFF);
+                android.util.Range<Long> times=c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+                android.util.Range<Integer> gains=c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+                if (manualAvailable && times!=null && gains!=null && streams!=null) {
+                    long minimumMs=Math.max(1,(times.getLower()+999_999)/1_000_000);
+                    long maximumMs=Math.min(1000,times.getUpper()/1_000_000);
+                    if (minimumMs<maximumMs) {
+                        long shortMs=Math.max(minimumMs,Math.min(10,maximumMs-1));
+                        exposureMs.setText(Long.toString(shortMs));
+                        longExposureMs.setText(Long.toString(Math.min(maximumMs,Math.max(40,shortMs+1))));
+                        sensitivity.setText(Integer.toString(gains.clamp(100)));
+                        if (streams.getOutputSizes(ImageFormat.RAW_SENSOR)!=null) hdrPaths.add(HdrPath.RAW);
+                        if (streams.getOutputSizes(ImageFormat.YUV_420_888)!=null) hdrPaths.add(HdrPath.MANUAL_YUV);
+                    }
+                }
+                android.util.Range<Integer> range=c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+                android.util.Rational step=c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+                if (streams!=null && streams.getOutputSizes(ImageFormat.YUV_420_888)!=null &&
+                        keys.contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) &&
+                        range!=null && range.getLower()<range.getUpper() && step!=null && step.doubleValue()>0) {
+                    int target=(int)Math.max(1,Math.min(Integer.MAX_VALUE,Math.round(1.5/step.doubleValue())));
+                    compensation.setText(Integer.toString(range.clamp(-target)));
+                    highAeInput.setText(Integer.toString(range.clamp(target)));
+                    hdrPaths.add(HdrPath.AUTO_YUV);
+                }
+            }
+        } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
+            // A fresh screen can retry enumeration when the camera is available.
+        }
+        String[] labels=hdrPaths.stream().map(path -> path.label).toArray(String[]::new);
+        hdrFormatChoice.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+        hdrFormatChoice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long item) {
+                if (position<hdrPaths.size()) showHdrPath(hdrPaths.get(position));
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+        if (!hdrPaths.isEmpty()) {
+            HdrPath first=hdrPaths.get(0);
+            showHdrPath(first);
+            if (first==HdrPath.AUTO_YUV && storedEvidence==null) recipeChoice.setSelection(StackRecipe.SHORT_ONLY.ordinal());
+        }
+        hdrFormatChoice.setEnabled(hdrPaths.size()>1);
+        root.addView(hdrFormatChoice);
+    }
+
+    private void showHdrPath(HdrPath path) {
+        boolean automatic=path==HdrPath.AUTO_YUV;
+        manual.setChecked(!automatic);
+        exposureMs.setVisibility(automatic ? View.GONE : View.VISIBLE);
+        sensitivity.setVisibility(automatic ? View.GONE : View.VISIBLE);
+        longExposureMs.setVisibility(automatic ? View.GONE : View.VISIBLE);
+        compensation.setVisibility(automatic ? View.VISIBLE : View.GONE);
+        highAeInput.setVisibility(automatic ? View.VISIBLE : View.GONE);
+        compensation.setContentDescription("Lower AE compensation steps");
+    }
+
+    private void refreshPhotoActions() {
+        if (photoStopButton==null) return;
+        boolean exporting=exportingPhoto.get();
+        boolean ready=run.isEnabled() && !exporting;
+        photoStopButton.setEnabled(capturingPhoto && !draining);
+        sdrExportButton.setEnabled(ready && trialRgb!=null);
+        viewSavedButton.setEnabled(ready && lastPhoto!=null);
+        shareSavedButton.setEnabled(ready && lastPhoto!=null);
+        photoReportButton.setEnabled(!running && !exporting && report!=null);
+        cancelPhotoButton.setVisibility(exporting ? View.VISIBLE : View.GONE);
+        if (hdrExportButton!=null) {
+            boolean qualifiedHdr=shotEvidence!=null && shotEvidence.getUltraHdrFileAndDisplayPassed();
+            hdrExportButton.setEnabled(ready && hdrIntents!=null && (storedEvidence==null || qualifiedHdr));
+            linearExportButton.setEnabled(ready && hdrIntents!=null && hdrIntents.getLinearReference()!=null);
+        }
+    }
+
+    private void share(Uri file, String mimeType, String title) {
+        if (file==null) return;
+        Intent share=new Intent(Intent.ACTION_SEND).setType(mimeType).putExtra(Intent.EXTRA_STREAM,file)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        share.setClipData(android.content.ClipData.newUri(getContentResolver(),title,file));
+        startActivity(Intent.createChooser(share,title));
     }
 
     private LinearLayout buttonRow(Button first,Button second) {
@@ -350,14 +473,7 @@ public final class ProbeActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (24 * getResources().getDisplayMetrics().density);
         content.setPadding(padding, padding, padding, padding);
-        content.setOnApplyWindowInsetsListener((view, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                view.setPadding(padding + bars.left, padding + bars.top,
-                        padding + bars.right, padding + bars.bottom);
-            }
-            return insets;
-        });
+        SystemInsets.pad(content);
         TextView title = new TextView(this);
         title.setText("Handset test");
         title.setTextSize(24);
@@ -435,9 +551,15 @@ public final class ProbeActivity extends Activity {
         manifest.put("reports", new JSONArray(handsetReports.keySet()));
         archive.put("manifest.json", new JSONObject(manifest).toString());
         try {
-            HandsetArchive.save(getContentResolver(), handsetFileName, archive);
+            Uri saved=HandsetArchive.save(getContentResolver(), handsetFileName, archive);
             show((handsetInterrupted ? "Partial test saved." : "Handset test saved.") +
                     "\n\nSend this file from Downloads:\n" + handsetFileName);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                run.setText("Share ZIP");
+                run.setOnClickListener(v -> share(saved,"application/zip","Share handset report"));
+                run.setVisibility(View.VISIBLE);
+            });
         } catch (java.io.IOException | RuntimeException e) {
             show("Could not save the ZIP to Downloads. " + e.getMessage());
             runOnUiThread(() -> {
@@ -452,7 +574,14 @@ public final class ProbeActivity extends Activity {
         runOnUiThread(() -> getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
     }
 
-    private void show(String s) { runOnUiThread(() -> text.setText(s)); }
+    private void show(String s) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) {
+                text.setText(s);
+                refreshPhotoActions();
+            }
+        });
+    }
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
@@ -576,7 +705,7 @@ public final class ProbeActivity extends Activity {
             try {
                 if (option==6) {
                     longNs=0;
-                    highCompensation=Integer.parseInt(longExposureMs.getText().toString());
+                    highCompensation=Integer.parseInt(highAeInput.getText().toString());
                     int low=Integer.parseInt(compensation.getText().toString());
                     if (highCompensation<=low) throw new NumberFormatException();
                 } else {
@@ -622,7 +751,18 @@ public final class ProbeActivity extends Activity {
         if (trialRequested && (savePixels || (hdrRequested ? option!=4 && !(photoMode==CaptureMode.NIGHT_HDR && (option==5 || option==6)) : option!=1))) { show("Choose the matching YUV ladder or repeating stream and disable sample retention."); return; } int displayRotation=getWindowManager().getDefaultDisplay().getRotation(); displayDegrees=displayRotation==android.view.Surface.ROTATION_90?90:displayRotation==android.view.Surface.ROTATION_180?180:displayRotation==android.view.Surface.ROTATION_270?270:0;
         boolean previewRequested = withPreview.isChecked(); android.graphics.SurfaceTexture texture = previewRequested ? preview.getSurfaceTexture() : null;
         if (previewRequested && texture == null) { show("Preview surface is not ready. Try again."); return; }
-                run.setEnabled(false); trialRgb=null; hdrIntents=null; resultPreview.setImageDrawable(null); show("Starting camera trial…"); getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); worker.post(() -> begin(option, texture, expValue, isoValue, compensationValue, savePixels, trialRequested, trailRequested, hdrRequested, duration, dropImages, dropResults, slow, sizeOption, drain, longNs, recipe, frameOverride, highCompensation, threshold));
+        run.setEnabled(false);
+        capturingPhoto=photoMode!=null;
+        trialRgb=null;
+        hdrIntents=null;
+        report=null;
+        resultPreview.setImageDrawable(null);
+        if (hdrExportButton!=null) hdrExportButton.setText("Save Ultra HDR test JPEG");
+        show("Starting camera trial…");
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        worker.post(() -> begin(option, texture, expValue, isoValue, compensationValue, savePixels,
+                trialRequested, trailRequested, hdrRequested, duration, dropImages, dropResults,
+                slow, sizeOption, drain, longNs, recipe, frameOverride, highCompensation, threshold));
     }
     private void begin(int option, android.graphics.SurfaceTexture texture, Long exposure, Integer iso, int aeCompensation, boolean savePixels, boolean trialRequested, boolean trailRequested, boolean hdrRequested, int duration, boolean dropImages, boolean dropResults, boolean slow, int sizeOption, boolean drain, long longNs, StackRecipe recipe, long frameOverride, int highCompensation, float threshold) {
         closeResources(); final int g=++generation; running=true; draining=false; report=null; profileKey=null; pairs=0; drops=0; failures=0; started=0; bufferLost=0; startMismatch=0; startMissing=0; startLedgerEvictions=0; reportFramesOmitted=0; completedSequences=0; abortedSequences=0; runStartNs=SystemClock.elapsedRealtimeNanos(); maxSampleNs=0; maxDrainNs=0; maxCopyNs=0; maxJavaUsed=0; ownedHighWater=0; drainOnly=drain; fakeImageLoss=dropImages; fakeResultLoss=dropResults; fakeSlowConsumer=slow; injectedImages=0; injectedResults=0; starts.clear(); activePhysicalIds.clear(); missingPhysicalId=false; outstandingStarts.clear(); stopSnapshot=java.util.Collections.emptySet(); firstStartNs=null; firstReceiptNs=0; lastProgressNs=0; lastPairNs=0; outsideWindow=0; windowNs=duration*1_000_000_000L; retainSample=savePixels; sampleReserved=false; matchedSample=null; matchedResult=null; matchedCharacteristics=null; cameraCharacteristics=null; trial=trialRequested ? new Trial(trailRequested,hdrRequested) : null; trialRgb=null;
@@ -671,6 +811,8 @@ public final class ProbeActivity extends Activity {
         ladderSchedule=null;
         aeSchedule=null;
         handsetAeLadder=null;
+        timedAeBrackets=null;
+        aeWarmupPairs=0;
         try {
             report=new JSONObject(); report.put("schema",1); report.put("frames",new JSONArray()); report.put("format",format==ImageFormat.RAW_SENSOR?"RAW_SENSOR":"YUV_420_888"); report.put("pattern",requestPattern()); report.put("windowNs",windowNs);
             report.put("advertised",false);
@@ -711,7 +853,7 @@ public final class ProbeActivity extends Activity {
                     finishRun("AE bracket steps are outside the range advertised by the camera");
                     return;
                 }
-                timedBrackets=new TimedBrackets(1,2,1,recipe,4,3);
+                timedAeBrackets=new TimedAeBrackets(shortCompensation,longCompensation,recipe);
                 trial.shortRequest=1;
                 trial.longRequest=2;
                 trial.usesCompensation=true;
@@ -723,6 +865,7 @@ public final class ProbeActivity extends Activity {
                 if (handsetStage == HandsetStage.COMPENSATION) {
                     handsetAeLadder = new HandsetAeLadder(base, low, high);
                     report.put("aeMinimumSettlingNs", HandsetAeLadder.MIN_SETTLING_NS);
+                    report.put("aeMaximumSettlingNs", HandsetAeLadder.MAX_SETTLING_NS);
                     report.put("aeSamplesPerStep", HandsetAeLadder.SAMPLES_PER_STEP);
                 } else {
                     aeSchedule=new ArrayList<>();
@@ -780,7 +923,7 @@ public final class ProbeActivity extends Activity {
             profileKey=new ch.lkmc.shutterweave.core.ProfileKey(Build.MODEL,firmwareDigest(),id,format==ImageFormat.RAW_SENSOR?"RAW_SENSOR":"YUV_420_888",size.getWidth(),size.getHeight(),previewSurface!=null,
                 (requestPattern()) + ":exp=" + requestedNs + ":iso=" + requestedIso + ":frame=" + requestedFrameNs + ":ae=" + requestedCompensation + ":preview=" + previewSize + ":window=" + windowNs + ":injectImage=" + fakeImageLoss + ":injectResult=" + fakeResultLoss + ":slow=" + fakeSlowConsumer + ":fastDrain=" + drainOnly + ":trial=" + (trial==null?"none":trial.useHdr?"hdr":trial.useTrails?"trails":"average"));
             if (timedShot) {
-                String values = timedAutoBracket ? ":shortAE="+shortCompensation+":longAE="+longCompensation :
+                String values = timedAutoBracket ? ":shortAE="+shortCompensation+":longAE="+longCompensation+":settling=ae-state-v1" :
                         ":short="+requestedNs+":long="+longNs+":iso="+requestedIso+":frame="+requestedFrameNs;
                 String pattern = "photo-v1:" + photoMode + ":" + stackRecipe + values + ":preview=" + previewSize;
                 if (trial.useTrails) {
@@ -797,6 +940,9 @@ public final class ProbeActivity extends Activity {
                             profileKey.getFormat(),profileKey.getWidth(),profileKey.getHeight(),profileKey.getPreview(),pattern);
                 }
                 trial.collection = new CaptureWindow(windowNs);
+                if (timedAutoBracket && stackRecipe==StackRecipe.BRACKETED) {
+                    trial.shortCollection=new CaptureWindow(windowNs);
+                }
                 report.put("evidenceId", trial.evidenceId);
                 report.put("profileIdentity", ReleaseProfileStore.identity(profileKey));
                 if (storedEvidence != null && matchesConfiguration(profileKey, storedEvidence.getKey())) {
@@ -806,7 +952,8 @@ public final class ProbeActivity extends Activity {
             }
             JSONArray availableSizes = new JSONArray(); for (Size available : sizes) availableSizes.put(available.toString()); report.put("advertisedSizes",availableSizes);
             reader=ImageReader.newInstance(size.getWidth(),size.getHeight(),format,3);
-            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || (timedShot && firstStartNs==null) || (timedShot && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) {
+            reader.setOnImageAvailableListener(r -> { Image image=null; try { while ((image=r.acquireNextImage())!=null) { long timestamp=image.getTimestamp(); Sample owned; long sampleBegin=SystemClock.elapsedRealtimeNanos(); try { if (g!=generation || metering || (timedShot && firstStartNs==null && timedAeBrackets==null) ||
+                    (timedShot && firstStartNs!=null && timestamp<firstStartNs)) continue; if(fakeImageLoss) { injectedImages++; continue; } owned=drainOnly || timedShot ? layoutOnly(image) : sample(image); long sampled=SystemClock.elapsedRealtimeNanos(); maxDrainNs=Math.max(maxDrainNs,sampled-sampleBegin); if ((retainSample || trial != null) && canCopyPixels()) { copySample(image, owned); maxCopyNs=Math.max(maxCopyNs,SystemClock.elapsedRealtimeNanos()-sampled); if(owned.ownsPixels()) ownedHighWater=Math.max(ownedHighWater,owned.yuvSlot<0?1:yuvOwned); } } finally { image.close(); maxSampleNs=Math.max(maxSampleNs,SystemClock.elapsedRealtimeNanos()-sampleBegin); } if (g==generation) {
                 owned.sensorTime=timestamp;
                 pairer.image(g, timestamp, SystemClock.elapsedRealtimeNanos(), owned);
             } } } catch (IllegalStateException e) { failures++; } },worker);
@@ -878,7 +1025,7 @@ public final class ProbeActivity extends Activity {
         StringBuilder text = new StringBuilder(); for (byte b : digest) text.append(String.format(java.util.Locale.ROOT, "%02x", b & 255)); return text.toString();
     }
     private void configure(int g) { CameraCaptureSession s=session; try { report.put("configured",true); CaptureRequest.Builder b=device.createCaptureRequest(repeating?CameraDevice.TEMPLATE_PREVIEW:CameraDevice.TEMPLATE_STILL_CAPTURE); b.addTarget(reader.getSurface()); if (previewSurface != null) b.addTarget(previewSurface); applyBaseline(b); if (requestedNs != null) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF); b.set(CaptureRequest.SENSOR_EXPOSURE_TIME,requestedNs); b.set(CaptureRequest.SENSOR_SENSITIVITY,requestedIso); if(requestedFrameNs!=null) b.set(CaptureRequest.SENSOR_FRAME_DURATION,requestedFrameNs); } else if (cameraCharacteristics.getAvailableCaptureRequestKeys().contains(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)) { b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, requestedCompensation); } b.setTag(repeating?"repeat":"still"); CameraCaptureSession.CaptureCallback cb=new CameraCaptureSession.CaptureCallback() {
-            @Override public void onCaptureStarted(CameraCaptureSession ss, CaptureRequest request, long timestamp, long frameNumber) { if(g==generation) { if (firstStartNs==null) { firstStartNs=timestamp; firstReceiptNs=SystemClock.elapsedRealtimeNanos(); if (repeating || timedShot) worker.postDelayed(() -> stopAndDrain(g,false),windowNs/1_000_000L); } started++; if(!draining) { outstandingStarts.add(frameNumber); while(outstandingStarts.size()>512) { outstandingStarts.remove(outstandingStarts.iterator().next()); startLedgerEvictions++; } } starts.put(frameNumber, timestamp); while (starts.size() > 64) starts.remove(starts.keySet().iterator().next()); } }
+            @Override public void onCaptureStarted(CameraCaptureSession ss, CaptureRequest request, long timestamp, long frameNumber) { if(g==generation) { if (firstStartNs==null && timedAeBrackets==null) { firstStartNs=timestamp; firstReceiptNs=SystemClock.elapsedRealtimeNanos(); if (repeating || timedShot) worker.postDelayed(() -> stopAndDrain(g,false),windowNs/1_000_000L); } started++; if(!draining) { outstandingStarts.add(frameNumber); while(outstandingStarts.size()>512) { outstandingStarts.remove(outstandingStarts.iterator().next()); startLedgerEvictions++; } } starts.put(frameNumber, timestamp); while (starts.size() > 64) starts.remove(starts.keySet().iterator().next()); } }
             @Override public void onCaptureSequenceCompleted(CameraCaptureSession ss, int sequenceId, long frameNumber) { if(g==generation) completedSequences++; }
             @Override public void onCaptureSequenceAborted(CameraCaptureSession ss, int sequenceId) { if(g==generation) abortedSequences++; }
             @Override public void onCaptureCompleted(CameraCaptureSession ss,CaptureRequest request,TotalCaptureResult result) { if(g!=generation) return; if(fakeResultLoss) { injectedResults++; return; } Long ts=result.get(CaptureResult.SENSOR_TIMESTAMP); if(ts!=null) { long received=SystemClock.elapsedRealtimeNanos(); pairer.result(g, ts, received, new ResultSample(result, received, starts.remove(result.getFrameNumber()))); } else failures++; }
@@ -889,7 +1036,14 @@ public final class ProbeActivity extends Activity {
             } }
         }; captureCallback=cb; if(timedShot && repeating && requestedNs==null) meterRepeating(g,b,cb); else if (repeatLadder) submitRepeatingLadder(g);
             else if (burstSwitch) submitExposureBurst();
-            else if(ladder) submitLadder(g); else if(repeating) { s.setRepeatingRequest(b.build(),cb,worker); } else s.capture(b.build(),cb,worker);
+            else if (timedAeBrackets!=null) {
+                submitLadder(g);
+                worker.postDelayed(() -> {
+                    if (g==generation && running && !draining && firstStartNs==null) {
+                        finishRun("Exposure did not settle. Try a smaller compensation or a brighter scene");
+                    }
+                }, 5_000);
+            } else if(ladder) submitLadder(g); else if(repeating) { s.setRepeatingRequest(b.build(),cb,worker); } else s.capture(b.build(),cb,worker);
         } catch(Exception e) { finishRun("Request failed: " + e); } }
     private void meterRepeating(int token, CaptureRequest.Builder request,
             CameraCaptureSession.CaptureCallback callback) throws CameraAccessException {
@@ -969,10 +1123,8 @@ public final class ProbeActivity extends Activity {
         if (g!=generation || !running || draining) return;
         try {
             CaptureRequest next;
-            if (timedAutoBracket) {
-                ch.lkmc.shutterweave.core.ExposureRequest item=timedBrackets.next();
-                int step=item.getExposureNs()==1 ? shortCompensation : longCompensation;
-                next=ladderRequest(null,step,item.getTag()+(item.getDiscardForSettling()?":settling":":sample"),
+            if (timedAeBrackets != null) {
+                next=ladderRequest(null,timedAeBrackets.getCompensation(),timedAeBrackets.getRequestTag(),
                         CameraDevice.TEMPLATE_STILL_CAPTURE);
             } else if (handsetAeLadder != null) {
                 next = ladderRequest(null, handsetAeLadder.getCompensation(),
@@ -1023,9 +1175,21 @@ public final class ProbeActivity extends Activity {
         session.captureBurst(requests,captureCallback,worker);
     }
 
-    private String reportTag(CaptureRequest request, long timestampNs) {
-        if (handsetAeLadder != null) return handsetAeLadder.record(timestampNs);
-        String tag=String.valueOf(request.getTag());
+    private String reportTag(TotalCaptureResult result, long timestampNs, boolean hasGrid) {
+        String tag=String.valueOf(result.getRequest().getTag());
+        if (timedAeBrackets != null || handsetAeLadder != null) {
+            Integer compensation=result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION);
+            Integer state=result.get(CaptureResult.CONTROL_AE_STATE);
+            Boolean ready=state==null ? null : state==CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                    state==CaptureResult.CONTROL_AE_STATE_LOCKED;
+            Long exposure=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            Integer iso=result.get(CaptureResult.SENSOR_SENSITIVITY);
+            if (handsetAeLadder != null) {
+                return handsetAeLadder.record(timestampNs,compensation,ready,exposure,iso,hasGrid);
+            }
+            boolean usable=timedAeBrackets.record(timestampNs,compensation,ready,exposure,iso);
+            return tag+(usable ? ":sample" : ":settling");
+        }
         if (!repeatLadder) return tag;
         String block="repeating-block-"+repeatBlock;
         if (!tag.equals(block)) return tag+":tail";
@@ -1105,7 +1269,7 @@ public final class ProbeActivity extends Activity {
         }
         double[] means=new double[4]; for(int i=0;i<4;i++) means[i]=siteCount[i]==0 ? 0 : (double)siteSum[i]/siteCount[i];
         Sample sample=new Sample(SystemClock.elapsedRealtimeNanos(),count==0?0:(double)sum/count,means,row,pixel,c); sample.imageWidth=image.getWidth(); sample.imageHeight=image.getHeight(); sample.patchSites=patchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR);
-        boolean sampleGrid = handsetAeLadder == null ? pairs < 256 : handsetAeLadder.isSample(image.getTimestamp());
+        boolean sampleGrid = handsetAeLadder == null ? pairs < 256 : handsetAeLadder.needsGrid(image.getTimestamp());
         if (ladder && !timedShot && sampleGrid) sample.gridPatchSites=gridPatchStats(b,c,row,pixel,base,format==ImageFormat.RAW_SENSOR);
         sample.rotation=(sensorDegrees-displayDegrees+360)%360; return sample;
     }
@@ -1166,11 +1330,15 @@ public final class ProbeActivity extends Activity {
         worker.post(() -> {
             if (g != generation || !running || draining) return;
             if (handsetAeLadder != null) {
-                if (handsetAeLadder.getFinished()) finishRun("Exposure ladder complete; response remains unverified");
+                if (handsetAeLadder.getFinished()) {
+                    int timedOut=handsetAeLadder.getTimedOutBlocks();
+                    finishRun(timedOut==0 ? "Exposure ladder complete; response remains unverified" :
+                            "Exposure ladder complete; "+timedOut+" compensation levels failed to settle");
+                }
                 else submitLadder(g);
-            } else if (timedBrackets != null && SystemClock.elapsedRealtimeNanos() - firstReceiptNs >= windowNs) {
+            } else if (timedShot && firstReceiptNs!=0 && SystemClock.elapsedRealtimeNanos() - firstReceiptNs >= windowNs) {
                 stopAndDrain(g, false);
-            } else if (timedBrackets != null || ladder && ladderIndex < (aeLadder ? aeSchedule.size() : ladderSchedule.size())) {
+            } else if (timedBrackets != null || timedAeBrackets != null || ladder && ladderIndex < (aeLadder ? aeSchedule.size() : ladderSchedule.size())) {
                 submitLadder(g);
             } else {
                 finishRun(ladder ? "Exposure ladder complete; response remains unverified" : "Still pair received");
@@ -1203,11 +1371,13 @@ public final class ProbeActivity extends Activity {
                 if (owner.collection != null) {
                     if (!owner.collectionAnchored) {
                         owner.collection.anchor(anchor);
+                        if (owner.shortCollection!=null) owner.shortCollection.anchor(anchor);
                         owner.collectionAnchored=true;
                     }
                     long offset=sensorStart-anchor;
                     if (offset<0 || offset>=windowNs || (verified!=null && verified>windowNs-offset)) return;
                 }
+                int shortBefore=owner.hdr==null ? 0 : owner.hdr.getShortCount();
                 int before = owner.useHdr ? owner.bracketFrameCount() :
                         owner.useTrails ? (owner.trails==null?0:owner.trails.getFrames()) :
                         (owner.accumulator==null?0:owner.accumulator.getFrames());
@@ -1218,20 +1388,32 @@ public final class ProbeActivity extends Activity {
                     owner.raw=new RawHdrTrial(shotCharacteristics,image.quads,owner.shortRequest,owner.longRequest,requestedIso,owner.recipe,
                             owner.rawCandidate==null ? Collections.emptyList() : owner.rawCandidate.getLevels());
                 } else if(owner.useHdr) owner.hdr=new ch.lkmc.shutterweave.core.CreativeHdrTrial(image.width,image.height,image.left,image.top,owner.shortRequest,owner.longRequest,owner.recipe,owner.usesCompensation); else if(owner.useTrails) owner.trails=new ch.lkmc.shutterweave.core.CreativeTrails(image.width,image.height,image.left,image.top,ch.lkmc.shutterweave.core.YuvRange.LIMITED,owner.trailThreshold); else owner.accumulator=new ch.lkmc.shutterweave.core.CreativeAverage(image.width,image.height,image.left,image.top,ch.lkmc.shutterweave.core.YuvRange.LIMITED); }
-                if(owner.useHdr) { Long requested=metadata.result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME), applied=metadata.result.get(CaptureResult.SENSOR_EXPOSURE_TIME); Integer iso=metadata.result.get(CaptureResult.SENSOR_SENSITIVITY); String tag=String.valueOf(metadata.result.getRequest().getTag());
-                if (owner.usesCompensation) {
-                    Integer step=metadata.result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
-                    if (step!=null) requested=step==owner.compensationBase ? 1L : 2L;
+                if (owner.useHdr) {
+                    CaptureRequest request=metadata.result.getRequest();
+                    Long requested=request.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                    Integer iso=metadata.result.get(CaptureResult.SENSOR_SENSITIVITY);
+                    if (owner.usesCompensation) {
+                        Integer step=request.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
+                        if (step!=null) requested=step==owner.compensationBase ? 1L : 2L;
+                    }
+                    if (requested!=null && reported!=null && iso!=null) {
+                        if (owner.hasRaw) owner.raw.add(image.quads,metadata.result,requested,verified);
+                        else owner.hdr.add(image.planes[0],image.planes[1],image.planes[2],requested,
+                                verified==null ? reported : verified,iso);
+                    }
+                } else if (owner.useTrails) {
+                    owner.trails.add(image.planes[0],image.planes[1],image.planes[2]);
+                } else {
+                    owner.accumulator.add(image.planes[0],image.planes[1],image.planes[2],
+                            verified==null ? 1.0 : verified.doubleValue());
                 }
-                if(!tag.endsWith(":settling") && requested!=null && applied!=null && iso!=null) {
-                    if (owner.hasRaw) owner.raw.add(image.quads,metadata.result,requested,verified);
-                    else owner.hdr.add(image.planes[0],image.planes[1],image.planes[2],requested,verified==null?applied:verified,iso);
-                } }
-                else if(owner.useTrails) owner.trails.add(image.planes[0],image.planes[1],image.planes[2]); else owner.accumulator.add(image.planes[0],image.planes[1],image.planes[2],verified==null?1.0:verified.doubleValue());
                 int after = owner.useHdr ? owner.bracketFrameCount() :
                         owner.useTrails ? owner.trails.getFrames() : owner.accumulator.getFrames();
                 if (owner.collection != null && after>before) {
                     owner.collection.accept(sensorStart,verified);
+                    if (owner.shortCollection!=null && owner.hdr.getShortCount()>shortBefore) {
+                        owner.shortCollection.accept(sensorStart,verified);
+                    }
                     owner.verifiedNs=owner.collection.verifiedIntegrationNs();
                 }
                 long now=SystemClock.elapsedRealtimeNanos();
@@ -1249,7 +1431,9 @@ public final class ProbeActivity extends Activity {
     private void finishTrial(Trial owner) {
         owner.executor.execute(() -> {
             if (owner.collection != null) owner.collection.freeze();
-            boolean empty=owner.useHdr ? !owner.hasBrackets() : owner.useTrails ?
+            if (owner.shortCollection!=null) owner.shortCollection.freeze();
+            boolean mayUseShortStack=owner.shortCollection!=null && owner.hdr!=null && owner.hdr.getShortCount()>0;
+            boolean empty=owner.useHdr ? !owner.hasBrackets() && !mayUseShortStack : owner.useTrails ?
                     owner.trails==null || owner.trails.getFrames()==0 : owner.accumulator==null || owner.accumulator.getFrames()==0;
             if (empty) {
                 int registered=owner.bracketFrameCount();
@@ -1280,31 +1464,51 @@ public final class ProbeActivity extends Activity {
                 long finishStart=SystemClock.elapsedRealtimeNanos();
                 ch.lkmc.shutterweave.core.BracketPlan metered=owner.useHdr && owner.recipe!=StackRecipe.LONG_ONLY ?
                         owner.meterBrackets() : null;
-                if (owner.useHdr && owner.evidence!=null && (metered==null ||
+                ch.lkmc.shutterweave.core.HdrIntents merged=mayUseShortStack ? owner.hdr.fuseBracketsOrNull() : null;
+                boolean shortFallback=mayUseShortStack && merged==null;
+                CaptureWindow outputCollection=shortFallback ? owner.shortCollection : owner.collection;
+                if (shortFallback) {
+                    owner.qualificationIssue="Brackets could not be merged. This result uses the short stack";
+                    owner.verifiedNs=outputCollection.verifiedIntegrationNs();
+                } else if (owner.useHdr && owner.evidence!=null && (metered==null ||
                         owner.recipe==StackRecipe.BRACKETED && metered.getLong()==null)) {
                     owner.qualificationIssue="Scene exceeds the tested bracket's highlight or shadow range";
                 }
-                ch.lkmc.shutterweave.core.HdrIntents intents=owner.useHdr ? owner.finishBrackets() : null; byte[] rgb=owner.useHdr ? intents.getSdr() : owner.useTrails ? owner.trails.render() : owner.accumulator.render(); int count=owner.useHdr ? owner.bracketFrameCount() : owner.useTrails ? owner.trails.getFrames() : owner.accumulator.getFrames(); int registrationRejected=owner.useTrails ? owner.trails.getRejected() : owner.raw!=null ? owner.raw.getRejected() : owner.hdr!=null ? owner.hdr.getRejected() : 0; owner.accumulator=null; owner.trails=null; owner.hdr=null; owner.raw=null; android.graphics.Bitmap thumbnail=makeThumbnail(rgb,owner.width,owner.height,owner.rotation); owner.finishRenderNs=SystemClock.elapsedRealtimeNanos()-finishStart;
+                ch.lkmc.shutterweave.core.HdrIntents intents=shortFallback ? owner.hdr.renderShortIntents() :
+                        merged!=null ? merged : owner.useHdr ? owner.finishBrackets() : null;
+                byte[] rgb=owner.useHdr ? intents.getSdr() : owner.useTrails ? owner.trails.render() : owner.accumulator.render();
+                int count=shortFallback ? owner.hdr.getShortCount() : owner.useHdr ? owner.bracketFrameCount() :
+                        owner.useTrails ? owner.trails.getFrames() : owner.accumulator.getFrames();
+                int registrationRejected=owner.useTrails ? owner.trails.getRejected() :
+                        owner.raw!=null ? owner.raw.getRejected() : owner.hdr!=null ? owner.hdr.getRejected() : 0;
+                owner.accumulator=null;
+                owner.trails=null;
+                owner.hdr=null;
+                owner.raw=null;
+                android.graphics.Bitmap thumbnail=makeThumbnail(rgb,owner.width,owner.height,owner.rotation);
+                owner.finishRenderNs=SystemClock.elapsedRealtimeNanos()-finishStart;
                 owner.peakPssKb=Math.max(owner.peakPssKb,renderResources.maxPssKb());
                 runOnUiThread(() -> { if(trial==owner && !isDestroyed()) { run.setEnabled(true);
                     if (owner.renderExpired) { thumbnail.recycle(); return; }
                     resultPreview.setImageBitmap(thumbnail); trialRgb=rgb; hdrIntents=intents; trialWidth=owner.width; trialHeight=owner.height; trialRotation=owner.rotation; try { if (report!=null) { report.put("outputWidth",owner.width);
                         report.put("outputHeight",owner.height);
-                        if (owner.useHdr && owner.recipe!=StackRecipe.LONG_ONLY) {
+                        if (owner.useHdr) {
+                            report.put("outputRecipe",shortFallback ? StackRecipe.SHORT_ONLY.name() : owner.recipe.name());
+                            report.put("shortStackFallback",shortFallback);
                             report.put("highlightSafeShort",metered!=null);
-                            report.put("longShadowOverlap",metered!=null && metered.getLong()!=null);
+                            report.put("longShadowOverlap",!shortFallback && metered!=null && metered.getLong()!=null);
                         }
                         report.put("creativeFrames",count);
                         report.put("verifiedIntegrationNs",owner.verifiedNs);
                         report.put("completedWindow",owner.completedWindow);
-                        report.put("droppedForOutput",Math.max(0,started-outsideWindow-count));
-                        report.put("peakMeasuredPssKb",owner.peakPssKb); report.put("creativeFramesWithoutCopy",owner.skipped); report.put("creativeProcessingErrors",owner.error!=null); report.put("creativeProcessingTotalNs",owner.totalProcessingNs); report.put("creativeProcessingMaxNs",owner.maxProcessingNs); report.put("previewRenderTotalNs",owner.totalPreviewNs); report.put("finishRenderNs",owner.finishRenderNs); report.put("registrationRejected",registrationRejected); report.put("trialRecipe",owner.useHdr?"experimental_hdr":owner.useTrails?"experimental_trails":"experimental_average"); } } catch (JSONException ignored) {} boolean qualified = owner.evidence != null && owner.qualificationIssue == null && owner.error == null &&
+                        report.put("droppedForOutput",Math.max(0,started-outsideWindow-aeWarmupPairs-count));
+                        report.put("peakMeasuredPssKb",owner.peakPssKb); report.put("creativeFramesWithoutCopy",owner.skipped); report.put("creativeProcessingErrors",owner.error!=null); report.put("creativeProcessingTotalNs",owner.totalProcessingNs); report.put("creativeProcessingMaxNs",owner.maxProcessingNs); report.put("previewRenderTotalNs",owner.totalPreviewNs); report.put("finishRenderNs",owner.finishRenderNs); report.put("registrationRejected",registrationRejected); report.put("trialRecipe",owner.useHdr?"experimental_hdr":owner.useTrails?"experimental_trails":"experimental_average"); } } catch (JSONException ignored) {} boolean qualified = owner.evidence != null && owner.completedWindow &&
+                            owner.qualificationIssue == null && owner.error == null &&
                         count >= Math.max(1, Math.ceil(owner.evidence.getLimits().getMinimumFrames()*windowNs/60_000_000_000.0)) &&
-                        (double) Math.max(0,started-outsideWindow-count)/Math.max(1,started-outsideWindow) <= owner.evidence.getLimits().getMaximumDropFraction() &&
+                        (double) Math.max(0,started-outsideWindow-aeWarmupPairs-count)/Math.max(1,started-outsideWindow-aeWarmupPairs) <= owner.evidence.getLimits().getMaximumDropFraction() &&
                         owner.peakPssKb <= owner.evidence.getLimits().getMaximumPssKb() &&
                         owner.finishRenderNs <= owner.evidence.getLimits().getMaximumFinishNs();
-                    if (hdrExportButton != null) hdrExportButton.setVisibility(storedEvidence==null || qualified && owner.evidence.getUltraHdrFileAndDisplayPassed() ? View.VISIBLE : View.GONE);
-                    Long maxGap = owner.collection==null ? null : owner.collection.largestAcceptedGapNs();
+                    Long maxGap=outputCollection==null ? null : outputCollection.largestAcceptedGapNs();
                     if (qualified && owner.evidence.getTrail()!=null && (maxGap==null ||
                             maxGap>owner.evidence.getTrail().getMaximumGapNs())) {
                         qualified=false;
@@ -1313,6 +1517,9 @@ public final class ProbeActivity extends Activity {
                     String integration = owner.verifiedNs==null ? "unverified" :
                             String.format(Locale.ROOT,"%.2f s",owner.verifiedNs/1_000_000_000.0);
                     if (owner.evidence != null && !qualified) shotEvidence=null;
+                    if (hdrExportButton!=null && qualified && owner.evidence.getUltraHdrFileAndDisplayPassed()) {
+                        hdrExportButton.setText("Save Ultra HDR JPEG");
+                    }
                     try {
                         report.put("qualification", qualified ? "qualified" : "unverified");
                         report.put("maxAcceptedInternalGapNs", maxGap);
@@ -1347,7 +1554,7 @@ public final class ProbeActivity extends Activity {
                         "Trial SDR JPEG saved. Color and physical integration remain unverified.");
             });
         } catch (Exception e) { show("Test JPEG export failed: " + e.getMessage()); }
-        finally { if (oriented!=null && oriented!=bitmap) oriented.recycle(); if(bitmap!=null) bitmap.recycle(); sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); }
+        finally { if (oriented!=null && oriented!=bitmap) oriented.recycle(); if(bitmap!=null) bitmap.recycle(); sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); runOnUiThread(this::refreshPhotoActions); }
     }
     private static ch.lkmc.shutterweave.core.HdrIntents generatedFixture() {
         int w=64,h=48; byte[] sdr=new byte[w*h*3]; float[] linear=new float[w*h*3]; boolean[] valid=new boolean[w*h]; java.util.Arrays.fill(valid,true);
@@ -1374,9 +1581,14 @@ public final class ProbeActivity extends Activity {
             ByteBuffer dst=ch.lkmc.shutterweave.core.HdrIntentKt.rotateRgbaHalf(intents.getRgbaHalf(),width,height,rotation);
             cancel.throwIfCanceled(); byte[] encoded=ch.lkmc.shutterweave.export.UltraHdrCodec.INSTANCE.encode(base.toByteArray(),dst,outW,outH,4f); cancel.throwIfCanceled();
             Uri result=ch.lkmc.shutterweave.export.JpegPublisher.publishEncoded(getContentResolver(),encoded,"Shutterweave-experimental-HDR-"+System.currentTimeMillis()+".jpg",cancel);
-            runOnUiThread(() -> { lastPhoto=result; show("Experimental Ultra HDR JPEG saved. Response, file conformance and viewer behavior are unverified."); });
+            boolean qualified=photoMode!=null && shotEvidence!=null && shotEvidence.getUltraHdrFileAndDisplayPassed();
+            runOnUiThread(() -> {
+                lastPhoto=result;
+                show(qualified ? "Ultra HDR JPEG saved to Pictures/Shutterweave." :
+                        "Ultra HDR test JPEG saved. Viewer behavior remains unverified.");
+            });
         } catch(Exception | LinkageError e) { show("Experimental Ultra HDR export failed: " + e.getMessage()); }
-        finally { if(oriented!=null && oriented!=bitmap) oriented.recycle(); if(bitmap!=null) bitmap.recycle(); sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); }
+        finally { if(oriented!=null && oriented!=bitmap) oriented.recycle(); if(bitmap!=null) bitmap.recycle(); sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); runOnUiThread(this::refreshPhotoActions); }
     }
     private void witnessDialog() {
         if(running || report==null) { show("Finish a probe first, then record the moving-light measurements."); return; }
@@ -1476,7 +1688,9 @@ public final class ProbeActivity extends Activity {
     }
     private void recordPair(long ts, Sample image, ResultSample sample) { TotalCaptureResult result=sample.result;
         long frameNumber=result.getFrameNumber(); outstandingStarts.remove(frameNumber);
-        if ((draining && !stopSnapshot.contains(frameNumber)) || ((repeating || timedShot) && (firstStartNs == null || ts < firstStartNs || ts-firstStartNs >= windowNs))) { outsideWindow++; releasePixels(image); return; }
+        boolean warmingAe=timedAeBrackets!=null && firstStartNs==null;
+        if ((draining && !stopSnapshot.contains(frameNumber)) ||
+                (!warmingAe && (repeating || timedShot) && (firstStartNs==null || ts<firstStartNs || ts-firstStartNs>=windowNs))) { outsideWindow++; releasePixels(image); return; }
         if(draining) stopSnapshot.remove(frameNumber);
         long now=SystemClock.elapsedRealtimeNanos(); if(!lifecycle.pair(generation,now)) { releasePixels(image); return; }
         pairs++; maxJavaUsed=Math.max(maxJavaUsed,Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory()); String active=result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
@@ -1497,11 +1711,29 @@ public final class ProbeActivity extends Activity {
             return;
         }
         if(sample.start==null) startMissing++; else if(sample.start.longValue()!=ts) startMismatch++; lastPairNs=now;
+        String tag=reportTag(result,ts,image.gridPatchSites!=null);
+        if (warmingAe) {
+            if (!draining && tag.endsWith(":sample")) {
+                firstStartNs=ts;
+                firstReceiptNs=now;
+                int token=generation;
+                worker.postDelayed(() -> stopAndDrain(token,false),windowNs/1_000_000L);
+            } else {
+                aeWarmupPairs++;
+            }
+        }
         if ((repeating || timedShot || handsetAeLadder != null) && now-lastProgressNs >= 1_000_000_000L) { lastProgressNs=now; double elapsed=(now-firstReceiptNs)/1_000_000_000.0; Long integrated=trial==null ? null : trial.verifiedNs;
             String value=integrated==null ? "unverified" : String.format(Locale.ROOT,"%.2f s",integrated/1e9);
             if (handsetStage != null) showHandsetProgress(pairs + " matched frames.");
+            else if (firstStartNs==null) show("Waiting for auto-exposure to settle…");
             else show(String.format(Locale.ROOT,"Elapsed %.1f s; matched %d; dropped or evicted %d. Verified integration: %s.",elapsed,pairs,drops+(trial==null?0:trial.skipped),value)); }
-        if (image.ownsPixels() && trial != null) submitTrial(ts, image, trial, generation, sample); else if (trial != null) trial.skipped++; if (image.planes != null && retainSample) { try { image.layout.put("sensorTimestampNs",ts); image.layout.put("frameNumber",result.getFrameNumber()); image.layout.put("sequenceId",result.getSequenceId()); } catch (JSONException ignored) {} matchedSample=image; matchedResult=result; matchedCharacteristics=cameraCharacteristics; } try { JSONObject f=new JSONObject(); f.put("timestampNs",ts); f.put("frame",result.getFrameNumber()); f.put("sequenceId",result.getSequenceId()); f.put("captureStartedTimestampNs",sample.start); f.put("resultArrivalElapsedNs",sample.arrival); f.put("rollingShutterSkewNs",result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)); f.put("dynamicWhiteLevel",result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)); float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL); if(black!=null) { JSONArray levels=new JSONArray(); for(float value:black) if(Float.isFinite(value)) levels.put((double)value); else levels.put(JSONObject.NULL); f.put("dynamicBlackLevel",levels); } f.put("tag",reportTag(result.getRequest(), ts)); f.put("requestedExposureNs",result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME)); f.put("requestedIso",result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)); f.put("requestedAeCompensation",result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("imageArrivalElapsedNs",image.arrival); if(!drainOnly && !timedShot) { f.put("sampleMeanCode",image.mean); f.put("centerHalfPatchSites",image.patchSites); if(image.gridPatchSites!=null) f.put("gridPatchSites",image.gridPatchSites); } if (format==ImageFormat.RAW_SENSOR && !drainOnly && !timedShot) { JSONArray siteMeans=new JSONArray(); for (double v : image.cfaMeans) siteMeans.put(v); f.put("sampleCfaSiteMeans",siteMeans); } f.put("output",format==ImageFormat.RAW_SENSOR?"raw":"yuv"); f.put("activePhysicalCamera",result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)); f.put("rowStride",image.row); f.put("pixelStride",image.pixel); f.put("cropLeft",image.left); f.put("cropTop",image.top); f.put("cropWidth",image.width); f.put("cropHeight",image.height); f.put("exposureNs",result.get(CaptureResult.SENSOR_EXPOSURE_TIME)); f.put("sensitivity",result.get(CaptureResult.SENSOR_SENSITIVITY)); f.put("frameDurationNs",result.get(CaptureResult.SENSOR_FRAME_DURATION)); f.put("aeCompensation",result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("awbMode",result.get(CaptureResult.CONTROL_AWB_MODE)); f.put("aeMode",result.get(CaptureResult.CONTROL_AE_MODE)); f.put("aeState",result.get(CaptureResult.CONTROL_AE_STATE)); f.put("aeLocked",result.get(CaptureResult.CONTROL_AE_LOCK)); f.put("postRawSensitivityBoost",result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)); JSONArray frames=report.getJSONArray("frames"); if(frames.length()<4096) frames.put(f); else reportFramesOmitted++; } catch(JSONException ignored) {} if (!draining && repeatLadder && acceptedStageFrames==4) {
+        boolean submitted=firstStartNs!=null && image.ownsPixels() && trial!=null &&
+                !(trial.useHdr && tag.endsWith(":settling"));
+        if (submitted) submitTrial(ts,image,trial,generation,sample);
+        else if (trial!=null) {
+            releasePixels(image);
+            if (firstStartNs!=null && !tag.endsWith(":settling")) trial.skipped++;
+        } if (image.planes != null && retainSample) { try { image.layout.put("sensorTimestampNs",ts); image.layout.put("frameNumber",result.getFrameNumber()); image.layout.put("sequenceId",result.getSequenceId()); } catch (JSONException ignored) {} matchedSample=image; matchedResult=result; matchedCharacteristics=cameraCharacteristics; } try { JSONObject f=new JSONObject(); f.put("timestampNs",ts); f.put("frame",result.getFrameNumber()); f.put("sequenceId",result.getSequenceId()); f.put("captureStartedTimestampNs",sample.start); f.put("resultArrivalElapsedNs",sample.arrival); f.put("rollingShutterSkewNs",result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)); f.put("dynamicWhiteLevel",result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)); float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL); if(black!=null) { JSONArray levels=new JSONArray(); for(float value:black) if(Float.isFinite(value)) levels.put((double)value); else levels.put(JSONObject.NULL); f.put("dynamicBlackLevel",levels); } f.put("tag",tag); f.put("requestedExposureNs",result.getRequest().get(CaptureRequest.SENSOR_EXPOSURE_TIME)); f.put("requestedIso",result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)); f.put("requestedAeCompensation",result.getRequest().get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("imageArrivalElapsedNs",image.arrival); if(!drainOnly && !timedShot) { f.put("sampleMeanCode",image.mean); f.put("centerHalfPatchSites",image.patchSites); if(image.gridPatchSites!=null) f.put("gridPatchSites",image.gridPatchSites); } if (format==ImageFormat.RAW_SENSOR && !drainOnly && !timedShot) { JSONArray siteMeans=new JSONArray(); for (double v : image.cfaMeans) siteMeans.put(v); f.put("sampleCfaSiteMeans",siteMeans); } f.put("output",format==ImageFormat.RAW_SENSOR?"raw":"yuv"); f.put("activePhysicalCamera",result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)); f.put("rowStride",image.row); f.put("pixelStride",image.pixel); f.put("cropLeft",image.left); f.put("cropTop",image.top); f.put("cropWidth",image.width); f.put("cropHeight",image.height); f.put("exposureNs",result.get(CaptureResult.SENSOR_EXPOSURE_TIME)); f.put("sensitivity",result.get(CaptureResult.SENSOR_SENSITIVITY)); f.put("frameDurationNs",result.get(CaptureResult.SENSOR_FRAME_DURATION)); f.put("aeCompensation",result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)); f.put("awbMode",result.get(CaptureResult.CONTROL_AWB_MODE)); f.put("aeMode",result.get(CaptureResult.CONTROL_AE_MODE)); f.put("aeState",result.get(CaptureResult.CONTROL_AE_STATE)); f.put("aeLocked",result.get(CaptureResult.CONTROL_AE_LOCK)); f.put("postRawSensitivityBoost",result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)); JSONArray frames=report.getJSONArray("frames"); if(frames.length()<4096) frames.put(f); else reportFramesOmitted++; } catch(JSONException ignored) {} if (!draining && repeatLadder && acceptedStageFrames==4) {
             int token=generation;
             repeatBlock++;
             acceptedStageFrames=0;
@@ -1509,7 +1741,7 @@ public final class ProbeActivity extends Activity {
         } else if (!draining && burstSwitch && pairs==burstFrameCount) {
             int token=generation;
             worker.post(() -> { if (token==generation && running) finishRun("Burst switch sequence complete"); });
-        } else if (!repeating && !burstSwitch && !draining && !(trial!=null && trial.useHdr && image.ownsPixels())) {
+        } else if (!repeating && !burstSwitch && !draining && !(submitted && trial.useHdr)) {
             advanceLadderOrFinish(generation);
         }
     }
@@ -1526,6 +1758,15 @@ public final class ProbeActivity extends Activity {
                 report.put("captureObservedMaxPssKb", captureResources.maxPssKb());
             } catch (JSONException | NullPointerException ignored) {}
             captureResources = null;
+        }
+        if (handsetAeLadder!=null && report!=null) {
+            try { report.put("aeTimedOutBlocks",handsetAeLadder.getTimedOutBlocks()); } catch (JSONException ignored) {}
+        }
+        if (timedAeBrackets!=null && report!=null) {
+            try {
+                report.put("longAeTimedOut",timedAeBrackets.getLongTimedOut());
+                report.put("aeWarmupPairs",aeWarmupPairs);
+            } catch (JSONException ignored) {}
         }
         Trial finishing=trial;
         if(finishing!=null) {
@@ -1564,6 +1805,12 @@ public final class ProbeActivity extends Activity {
                 new ch.lkmc.shutterweave.profile.ProfileStore(this).save(scoped,evidence);
             }
         } catch(Exception e) { summary += "\nCould not save profile: " + e.getMessage(); }
+        runOnUiThread(() -> {
+            capturingPhoto=false;
+            if (finishing==null && !running) run.setEnabled(true);
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+        show(summary);
         if(finishing != null) {
             finishTrial(finishing);
             new Handler(getMainLooper()).postDelayed(() -> {
@@ -1572,7 +1819,9 @@ public final class ProbeActivity extends Activity {
                     show("Processing exceeded the finish deadline. This result will be discarded.");
                 }
             }, FINISH_DEADLINE_MS);
-        } show(summary); runOnUiThread(() -> { if (finishing == null && !running) run.setEnabled(true); getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); }); }
+        }
+    }
+
     private void closeResources() { closeResources(null); }
 
     private void closeResources(Runnable afterClose) {

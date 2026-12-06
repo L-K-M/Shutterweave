@@ -26,16 +26,27 @@ def verify_handset_compensation(report):
         raise RuntimeError(f"Expected four AE blocks, got {list(blocks)}")
 
     steps = []
+    timeouts = 0
     for block in blocks.values():
         first = block[0][0]["timestampNs"]
         step = block[0][0]["requestedAeCompensation"]
         steps.append(step)
         samples = [frame for frame, phase in block if phase == "sample"]
-        if len(samples) != 8 or any(
-                frame["timestampNs"] - first < 1_500_000_000
-                or frame["requestedAeCompensation"] != step
+        if any(
+                frame["timestampNs"] - first < report["aeMinimumSettlingNs"]
+                or frame.get("aeCompensation") != step
+                or frame.get("aeState") not in (None, 2, 3)
                 or len(frame.get("gridPatchSites", [])) != 9 for frame in samples):
-            raise RuntimeError(f"AE step {step} lacks eight spatial samples after settling")
+            raise RuntimeError(f"AE step {step} sampled before settling")
+        if block[-1][1] == "timeout":
+            if len(samples) >= report["aeSamplesPerStep"] or (
+                    block[-1][0]["timestampNs"] - first < report["aeMaximumSettlingNs"]):
+                raise RuntimeError(f"Premature AE timeout for step {step}")
+            timeouts += 1
+        elif len(samples) != report["aeSamplesPerStep"]:
+            raise RuntimeError(f"AE step {step} lacks spatial samples after settling")
+    if timeouts != report["aeTimedOutBlocks"]:
+        raise RuntimeError(f"Expected {report['aeTimedOutBlocks']} AE timeouts, found {timeouts}")
     base, low, high, returned = steps
     if not low < base < high or returned != base:
         raise RuntimeError(f"Unexpected AE step order: {steps}")
@@ -96,10 +107,44 @@ class Smoke:
             self.click("SAVE SDR JPEG", completed)
             self.expect("SDR JPEG saved")
 
-    def handset_test(self, package=PACKAGE, apk=APK):
+    def expect_chooser(self):
+        for _ in range(7):
+            resumed = self.call("shell", "dumpsys", "activity", "activities")
+            if any("topResumedActivity" in line and "ChooserActivity" in line for line in resumed.splitlines()):
+                return
+            time.sleep(.4)
+        raise RuntimeError("Android share chooser did not open")
+
+    def open(self, package=PACKAGE, apk=APK):
         self.call("install", "-r", "-g", str(apk))
         self.call("shell", "am", "force-stop", package)
         self.call("shell", "am", "start", "-n", f"{package}/ch.lkmc.shutterweave.MainActivity")
+
+    def hdr_ae(self, package=PACKAGE, apk=APK):
+        self.open(package, apk)
+        self.click("OPEN CAPTURE TRIAL")
+        self.click("RAW Bayer")
+        self.click("Processed YUV AE compensation")
+        self.click("Bracketed stack")
+        self.click("Short-only control")
+        self.click("START CAPTURE")
+        self.expect("Capture window complete. Trial HDR:")
+        self.click("SAVE SDR JPEG")
+        self.expect("SDR JPEG saved")
+        self.click("SHARE SAVED PHOTO")
+        self.expect_chooser()
+        self.call("shell", "input", "keyevent", "4")
+        self.click("Short-only control")
+        self.click("Bracketed stack")
+        self.set_window(1)
+        self.click("START CAPTURE")
+        self.expect("This result uses the short stack")
+        self.click("SAVE SDR JPEG")
+        self.expect("SDR JPEG saved")
+        print("AE short-only capture and short-stack fallback both published SDR", flush=True)
+
+    def handset_test(self, package=PACKAGE, apk=APK):
+        self.open(package, apk)
         self.click("RUN HANDSET TEST")
         nodes = self.expect("Handset test saved.")
         status = next(n.get("text") for n in nodes if "Handset test saved." in n.get("text", ""))
@@ -116,6 +161,9 @@ class Smoke:
         if delivery["pattern"] != "repeating" or not delivery["fastDrainOnly"] or delivery["matched"] < 2:
             raise RuntimeError(f"Repeating probe failed: {delivery['status']}")
         verify_handset_compensation(compensation)
+        self.click("SHARE ZIP")
+        self.expect_chooser()
+        self.call("shell", "input", "keyevent", "4")
         print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs")
 
     def run(self):
@@ -151,12 +199,18 @@ def main():
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--endurance", action="store_true", help="follow with cold and warm 60-second shots")
     parser.add_argument("--handset-test", action="store_true", help="verify the one-tap report ZIP")
+    parser.add_argument("--hdr-ae", action="store_true", help="verify AE short-only and short fallback outputs")
+    parser.add_argument("--package", default=PACKAGE, help="application ID for a standalone test APK")
+    parser.add_argument("--apk", type=Path, default=APK, help="APK to install for handset or HDR smoke")
     args = parser.parse_args()
     if not args.serial.startswith("emulator-"):
         parser.error("Use an Android emulator for this smoke test")
     smoke = Smoke(args.adb, args.serial)
     if args.handset_test:
-        smoke.handset_test()
+        smoke.handset_test(args.package, args.apk)
+        return
+    if args.hdr_ae:
+        smoke.hdr_ae(args.package, args.apk)
         return
     smoke.run()
     if args.endurance:

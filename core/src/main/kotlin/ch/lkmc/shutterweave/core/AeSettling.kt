@@ -1,0 +1,31 @@
+package ch.lkmc.shutterweave.core
+
+/** Filters unstable readback within a single compensation block. The camera's AE state is optional. */
+class AeSettling(private val step: Int, private val minimumHoldNs: Long) {
+    private var startedAt: Long? = null
+    private var anchorExposure = 0L
+    private var anchorIso = 0
+    private var stableFrames = 0
+
+    fun elapsed(timestampNs: Long): Long = startedAt?.let { timestampNs - it } ?: 0
+
+    fun pastMinimumHold(timestampNs: Long): Boolean =
+        startedAt != null && elapsed(timestampNs) >= minimumHoldNs
+
+    fun accept(timestampNs: Long, appliedStep: Int?, aeReady: Boolean?, exposureNs: Long?, iso: Int?): Boolean {
+        if (startedAt == null) startedAt = timestampNs
+        if (appliedStep != step || aeReady == false || exposureNs == null || exposureNs <= 0 || iso == null || iso <= 0) {
+            stableFrames = 0
+            return false
+        }
+        // Compare against the first frame in the streak so slow drift cannot look stable.
+        if (stableFrames == 0 || exposureNs != anchorExposure || kotlin.math.abs(iso.toLong() - anchorIso) * 20 > anchorIso) {
+            anchorExposure = exposureNs
+            anchorIso = iso
+            stableFrames = 0
+        }
+        stableFrames = minOf(3, stableFrames + 1)
+        val requiredHold = if (aeReady == null) maxOf(minimumHoldNs, 1_500_000_000L) else minimumHoldNs
+        return stableFrames == 3 && elapsed(timestampNs) >= requiredHold
+    }
+}

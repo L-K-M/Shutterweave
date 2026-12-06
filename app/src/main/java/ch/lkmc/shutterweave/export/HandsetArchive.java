@@ -18,9 +18,9 @@ import java.util.zip.ZipOutputStream;
 public final class HandsetArchive {
     private HandsetArchive() {}
 
-    public static void save(ContentResolver resolver, String name, Map<String, String> entries)
+    public static Uri save(ContentResolver resolver, String name, Map<String, String> entries)
             throws IOException {
-        PublishTransaction.run(new PublishTransaction.Operations<Uri>() {
+        return PublishTransaction.run(new PublishTransaction.Operations<Uri>() {
             @Override public Uri create() {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, name);

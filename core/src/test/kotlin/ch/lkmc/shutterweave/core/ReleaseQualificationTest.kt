@@ -5,7 +5,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ReleaseQualificationTest {
-    private val key = ProfileKey("model", "firmware", "camera", "YUV_420_888", 640, 480, false, "repeating")
+    private val key = ProfileKey("model", "firmware", "camera", "YUV_420_888", 640, 480, false,
+        "photo-v1:LONG_EXPOSURE:BRACKETED:short=null:long=0:iso=null:frame=null:preview=null:physical=unreported")
     private val limits = AcceptanceLimits(600, .2, 256_000, 3_000_000_000)
     private val run = EnduranceRun(key, "cold-report", 60_000_000_000L, 800, 120, 130_000, 1_000_000_000, true)
     private val evidence = ReleaseEvidence(
@@ -25,8 +26,26 @@ class ReleaseQualificationTest {
         assertEquals(QualificationState.UNVERIFIED, evidence.copy(warm = evidence.warm.copy(drops = 250)).evaluate().state)
     }
 
+    @Test fun importedRecordRequiresTheMatchingModeAndProductionPattern() {
+        for (pattern in listOf("ae_ladder:physical=2", key.requestPattern.replace("LONG_EXPOSURE", "LIGHT_TRAILS"))) {
+            val other = key.copy(requestPattern = pattern)
+            val incompatible = evidence.copy(key = other, cold = run.copy(key = other),
+                warm = evidence.warm.copy(key = other))
+            assertEquals(QualificationState.UNVERIFIED, incompatible.evaluate().state)
+        }
+    }
+
+    @Test fun oldAutomaticBracketsRequireNewEnduranceRuns() {
+        val old = key.copy(requestPattern = "photo-v1:NIGHT_HDR:BRACKETED:shortAE=-3:longAE=3:preview=null:physical=2")
+        val outdated = evidence.copy(mode = CaptureMode.NIGHT_HDR, key = old, cold = run.copy(key = old),
+            warm = evidence.warm.copy(key = old))
+        assertEquals("Repeat the AE capture with exposure-settling verification.", outdated.evaluate().reason)
+    }
+
     @Test fun trailsRequireWitnessAndThePredictedWorstGap() {
+        val trailKey = key.copy(requestPattern = key.requestPattern.replace("LONG_EXPOSURE", "LIGHT_TRAILS"))
         val trails = evidence.copy(
+            key = trailKey, cold = run.copy(key = trailKey), warm = evidence.warm.copy(key = trailKey),
             mode = CaptureMode.LIGHT_TRAILS, integrationRequired = true,
             witnesses = listOf(ExposureWitness(10_000_000, 10_100_000, 500_000)),
             trail = TrailScene(100.0, 5_000_000, .7, 1.0, 2, 3)

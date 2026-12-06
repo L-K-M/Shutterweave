@@ -66,6 +66,11 @@ class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private 
 
     fun preview(): ByteArray = renderSdr(if (shortCount > 0) shortStack.mean() else longStack.mean())
     fun shortPreview(): ByteArray { check(shortCount>0); return preview() }
+    fun renderShortIntents(): HdrIntents {
+        check(shortCount > 0) { "Missing a usable short exposure" }
+        return gradeHdrPhoto(shortStack.mean())
+    }
+
     fun render(): ByteArray = renderIntents().sdr
     fun renderIntents(): HdrIntents {
         check(hasRequiredFrames()) { "Missing required matched samples" }
@@ -73,8 +78,14 @@ class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private 
             return gradeHdrPhoto(if (recipe == StackRecipe.SHORT_ONLY) shortStack.mean() else longStack.mean())
         }
         check(maxLongRatio>1.1) { "Applied exposure and gain do not separate the brackets" }
+        return checkNotNull(fuseBracketsOrNull()) { "Insufficient stable texture for registration" }
+    }
+
+    fun fuseBracketsOrNull(): HdrIntents? {
+        if (shortCount==0 || longCount==0 || maxLongRatio<=1.1) return null
         val pixels=width*height
-        val result=checkNotNull(processHdrReference(listOf(shortStack.mean()),listOf(longStack.mean()),DoubleArray(pixels){1.0},DoubleArray(pixels){1.0/(maxLongRatio*maxLongRatio)},.12f,1)) { "Insufficient stable texture for registration" }
+        val result=processHdrReference(listOf(shortStack.mean()),listOf(longStack.mean()),
+            DoubleArray(pixels){1.0},DoubleArray(pixels){1.0/(maxLongRatio*maxLongRatio)},.12f,1) ?: return null
         return gradeHdrPhoto(result.fused)
     }
 }

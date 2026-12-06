@@ -97,8 +97,14 @@ data class ReleaseEvidence(
 ) {
     fun evaluate(): ModeEvidence {
         fun waiting(reason: String) = ModeEvidence(QualificationState.UNVERIFIED, reason)
-        if (key.format !in setOf("RAW_SENSOR","YUV_420_888") || key.requestPattern.endsWith(":physical=mixed"))
-            return waiting("Unsupported stream or mixed physical camera identity.")
+        val physical = key.requestPattern.substringAfterLast(":physical=", "")
+        val supportedFormat = key.format == "YUV_420_888" || (mode == CaptureMode.NIGHT_HDR && key.format == "RAW_SENSOR")
+        if (!supportedFormat || physical.isBlank() || physical == "mixed")
+            return waiting("Unsupported stream or incomplete physical camera identity.")
+        if (!key.requestPattern.startsWith("photo-v1:$mode:"))
+            return waiting("Use a capture report for the mode being qualified.")
+        if (":shortAE=" in key.requestPattern && ":settling=ae-state-v1:" !in key.requestPattern)
+            return waiting("Repeat the AE capture with exposure-settling verification.")
         if (cold.key != key || warm.key != key) return waiting("Endurance runs use a different capture profile.")
         if (cold.evidenceId.isBlank() || warm.evidenceId.isBlank() || cold.evidenceId == warm.evidenceId ||
             !cold.passes(limits) || !warm.passes(limits)) {
