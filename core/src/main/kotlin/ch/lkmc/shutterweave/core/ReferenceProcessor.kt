@@ -112,6 +112,8 @@ class LightTrailAccumulator(private val background: LinearFrame, threshold: Floa
 /** Bound the brightness a static edge could gain from half a pixel of residual shift per axis. */
 private fun trailBrightnessFloor(background: LinearFrame, threshold: Float): FloatArray {
     val width = background.width
+    val lastColumn = width - 1
+    val lastRow = background.height - 1
     val luminance = FloatArray(background.valid.size) { p ->
         val i = p * 3
         if (background.valid[p]) {
@@ -124,13 +126,13 @@ private fun trailBrightnessFloor(background: LinearFrame, threshold: Float): Flo
         val center = luminance[p]
         var brightest = center
         for (dy in -1..1) {
-            val row = (y + dy).coerceIn(0, background.height - 1) * width
+            val row = (y + dy).coerceIn(0, lastRow) * width
+            val vertical = finiteOr(luminance[row + x], center)
             for (dx in -1..1) {
                 if (dx == 0 && dy == 0) continue
-                val column = (x + dx).coerceIn(0, width - 1)
-                val horizontal = luminance[y * width + column].takeIf(Float::isFinite) ?: center
-                val vertical = luminance[row + x].takeIf(Float::isFinite) ?: center
-                val diagonal = luminance[row + column].takeIf(Float::isFinite) ?: center
+                val column = (x + dx).coerceIn(0, lastColumn)
+                val horizontal = finiteOr(luminance[y * width + column], center)
+                val diagonal = finiteOr(luminance[row + column], center)
                 // A bilinear patch has its maximum at a corner of this half-pixel region.
                 val displaced = .25f * (center + horizontal + vertical + diagonal)
                 brightest = maxOf(brightest, displaced)
@@ -139,3 +141,5 @@ private fun trailBrightnessFloor(background: LinearFrame, threshold: Float): Flo
         threshold + (brightest - center)
     }
 }
+
+private fun finiteOr(value: Float, fallback: Float): Float = if (value.isFinite()) value else fallback
