@@ -32,6 +32,19 @@ class MatchedHdrTest(unittest.TestCase):
             self.assertTrue(result["shadowNoisePassed"])
             for ratio in result["shadowNoiseRatios"]:
                 self.assertAlmostEqual(ratio, 1/3, places=5)
+            bracket = groups["BRACKETED"][1]
+            with ZipFile(bracket) as archive:
+                entries = {name: archive.read(name) for name in archive.namelist()}
+            report = json.loads(entries["report.json"])
+            for fallback in (dict(shortStackFallback=True), dict(outputRecipe="SHORT_ONLY")):
+                with self.subTest(fallback=fallback):
+                    with ZipFile(bracket, "w") as archive:
+                        for name, data in entries.items():
+                            if name == "report.json":
+                                data = json.dumps(dict(report, **fallback))
+                            archive.writestr(name, data)
+                    with self.assertRaisesRegex(ValueError, "did not render the requested"):
+                        compare(groups, (0, 0, 8, 4))
             groups["BRACKETED"][1] = groups["BRACKETED"][0]
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "four independent runs"):
                 compare(groups, (0, 0, 8, 4))
