@@ -43,6 +43,7 @@ public final class ProbeActivity extends Activity {
     private static final int HANDSET_CAMERA_PERMISSION = 20;
     private static final long HANDSET_EARLY_STOP_MS = 2_000;
     private static final long DRAIN_TIMEOUT_MS = 2_000;
+    private static final String HANDSET_ULTRA_HDR_JPEG = "03-night-hdr-ultra-hdr.jpg";
 
     private enum HandsetStage {
         FIRST_AVERAGE(1, CaptureMode.LONG_EXPOSURE, 60, "01-long-exposure-first", "Long Exposure, first run"),
@@ -1642,7 +1643,7 @@ public final class ProbeActivity extends Activity {
                     thumbnail.recycle();
                     if (owner.renderExpired) return;
                     JSONObject measurements=new JSONObject();
-                    putTrialMeasurements(measurements,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion);
+                    putTrialMeasurements(measurements,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion,outputCollection);
                     if (owner.useHdr) {
                         measurements.put("registeredShortFrames",shortFrames);
                         measurements.put("registeredLongFrames",longFrames);
@@ -1653,12 +1654,26 @@ public final class ProbeActivity extends Activity {
                         measurements.put("trailTranslatedFrames",trailTranslations);
                     }
                     long encodeStart=SystemClock.elapsedRealtimeNanos();
-                    byte[] jpeg=encodeArchiveJpeg(rgb,owner);
+                    byte[] jpeg=encodeJpeg(rgb,owner.width,owner.height,owner.rotation);
                     measurements.put("archiveJpeg",testStage.photoName());
                     measurements.put("jpegEncodeMeasurement",new JSONObject()
                             .put("elapsedNs",SystemClock.elapsedRealtimeNanos()-encodeStart)
                             .put("observedMaxPssKb",renderResources.maxPssKb()));
-                    resultHandler.post(() -> finishHandsetPhoto(testStage,owner,measurements,jpeg));
+                    byte[] ultraHdr=null;
+                    if (intents!=null) {
+                        long hdrStart=SystemClock.elapsedRealtimeNanos();
+                        try {
+                            ultraHdr=encodeUltraHdrJpeg(jpeg,intents,owner.rotation,null);
+                        } catch (RuntimeException | LinkageError e) {
+                            measurements.put("ultraHdrEncodeFailure",e.toString());
+                        }
+                        if (ultraHdr!=null) measurements.put("archiveUltraHdrJpeg",HANDSET_ULTRA_HDR_JPEG);
+                        measurements.put("ultraHdrEncodeMeasurement",new JSONObject()
+                                .put("elapsedNs",SystemClock.elapsedRealtimeNanos()-hdrStart)
+                                .put("observedMaxPssKb",renderResources.maxPssKb()));
+                    }
+                    byte[] hdrJpeg=ultraHdr;
+                    resultHandler.post(() -> finishHandsetPhoto(testStage,owner,measurements,jpeg,hdrJpeg));
                     return;
                 }
                 runOnUiThread(() -> { if(trial==owner && !isDestroyed()) { run.setEnabled(true);
@@ -1670,7 +1685,7 @@ public final class ProbeActivity extends Activity {
                     trialHeight=owner.height;
                     trialRotation=owner.rotation;
                     try {
-                        if (report!=null) putTrialMeasurements(report,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion);
+                        if (report!=null) putTrialMeasurements(report,owner,count,registrationRejected,startedInWindow,shortFallback,metered,fusion,outputCollection);
                     } catch (JSONException ignored) {}
                     boolean qualified = owner.evidence != null && owner.completedWindow &&
                             owner.qualificationIssue == null && owner.error == null &&
@@ -1692,7 +1707,6 @@ public final class ProbeActivity extends Activity {
                     }
                     try {
                         report.put("qualification", qualified ? "qualified" : "unverified");
-                        report.put("maxAcceptedInternalGapNs", maxGap);
                     } catch (JSONException ignored) {}
                     show(owner.outcome + ". " + (qualified ? "Qualified " : "Trial ") + (owner.useHdr ? "HDR" : owner.useTrails ? "trails" : "average") + ": " + count + " frames, " + owner.skipped + " without a copy, " + registrationRejected + " registration failures. Elapsed " + String.format(Locale.ROOT,"%.1f s",owner.elapsedCaptureNs/1e9) +
                             ". Verified integration: " + integration + "." +
@@ -1711,7 +1725,7 @@ public final class ProbeActivity extends Activity {
 
     private static void putTrialMeasurements(JSONObject target, Trial owner, int count, int rejected,
             int startedInWindow, boolean shortFallback, ch.lkmc.shutterweave.core.BracketPlan metered,
-            ch.lkmc.shutterweave.core.CreativeHdrTrial.Fusion fusion) throws JSONException {
+            ch.lkmc.shutterweave.core.CreativeHdrTrial.Fusion fusion, CaptureWindow outputCollection) throws JSONException {
         target.put("outputWidth",owner.width);
         target.put("outputHeight",owner.height);
         if (owner.useHdr) {
@@ -1726,6 +1740,15 @@ public final class ProbeActivity extends Activity {
         }
         target.put("creativeFrames",count);
         target.put("verifiedIntegrationNs",owner.verifiedNs);
+        if (outputCollection!=null) {
+            target.put("maxAcceptedInternalGapNs",outputCollection.largestAcceptedGapNs());
+            CaptureWindow.Cadence cadence=outputCollection.acceptedCadence();
+            if (cadence!=null) {
+                target.put("acceptedFrameCadence",new JSONObject()
+                        .put("medianStartIntervalNs",cadence.getMedianStartIntervalNs())
+                        .put("maxStartIntervalNs",cadence.getMaxStartIntervalNs()));
+            }
+        }
         target.put("completedWindow",owner.completedWindow);
         target.put("droppedForOutput",Math.max(0,startedInWindow-count));
         target.put("peakMeasuredPssKb",owner.peakPssKb);
@@ -1747,7 +1770,7 @@ public final class ProbeActivity extends Activity {
             measurements.put("registrationRejected",rejected);
         } catch (JSONException ignored) {}
         if (stage!=null) {
-            resultHandler.post(() -> finishHandsetPhoto(stage,owner,measurements,null));
+            resultHandler.post(() -> finishHandsetPhoto(stage,owner,measurements,null,null));
         } else {
             runOnUiThread(() -> {
                 if (trial!=owner || isDestroyed() || owner.renderExpired) return;
@@ -1769,20 +1792,22 @@ public final class ProbeActivity extends Activity {
         } catch (JSONException ignored) {}
     }
 
-    private void finishHandsetPhoto(HandsetStage stage, Trial owner, JSONObject measurements, byte[] jpeg) {
+    private void finishHandsetPhoto(HandsetStage stage, Trial owner, JSONObject measurements,
+            byte[] jpeg, byte[] ultraHdrJpeg) {
         if (handsetStage!=stage || trial!=owner || owner.renderExpired) return;
         mergeMeasurements(report,measurements);
         handsetReports.put(stage.reportName(),report.toString());
         if (jpeg!=null) handsetPhotos.put(stage.photoName(),jpeg);
+        if (ultraHdrJpeg!=null) handsetPhotos.put(HANDSET_ULTRA_HDR_JPEG,ultraHdrJpeg);
         advanceHandsetStage(stage);
     }
 
-    private static byte[] encodeArchiveJpeg(byte[] rgb, Trial owner) throws java.io.IOException {
-        android.graphics.Bitmap image=makeBitmap(rgb,owner.width,owner.height,owner.rotation,1f);
+    private static byte[] encodeJpeg(byte[] rgb, int width, int height, int rotation) throws java.io.IOException {
+        android.graphics.Bitmap image=makeBitmap(rgb,width,height,rotation,1f);
         try {
             java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
             if (!image.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,bytes)) {
-                throw new java.io.IOException("Could not encode a JPEG for the handset report");
+                throw new java.io.IOException("Could not encode the SDR JPEG");
             }
             return bytes.toByteArray();
         } finally {
@@ -1831,17 +1856,25 @@ public final class ProbeActivity extends Activity {
         long elapsed=sampler.elapsedNs(), javaBytes=sampler.maxJavaBytes(), pssKb=sampler.maxPssKb();
         runOnUiThread(() -> { if(target!=null && target==report) try { JSONObject stats=new JSONObject(); stats.put("elapsedNs",elapsed); stats.put("observedMaxJavaBytes",javaBytes); stats.put("observedMaxPssKb",pssKb); stats.put("sampleIntervalMs",100); report.put("lastExportMeasurement",stats); } catch(JSONException ignored) {} });
     }
+    private static byte[] encodeUltraHdrJpeg(byte[] base, ch.lkmc.shutterweave.core.HdrIntents intents,
+            int rotation, android.os.CancellationSignal cancel) {
+        int width=intents.getWidth(), height=intents.getHeight();
+        boolean swapAxes=rotation==90 || rotation==270;
+        if (cancel!=null) cancel.throwIfCanceled();
+        ByteBuffer aligned=ch.lkmc.shutterweave.core.HdrIntentKt.rotateRgbaHalf(intents.getRgbaHalf(),width,height,rotation);
+        if (cancel!=null) cancel.throwIfCanceled();
+        byte[] encoded=ch.lkmc.shutterweave.export.UltraHdrCodec.INSTANCE.encode(base,aligned,
+                swapAxes ? height : width,swapAxes ? width : height,4f);
+        if (cancel!=null) cancel.throwIfCanceled();
+        return encoded;
+    }
+
     private void exportExperimentalHdr(ch.lkmc.shutterweave.core.HdrIntents intents,int rotation,android.os.CancellationSignal cancel) {
         ch.lkmc.shutterweave.diagnostics.ResourceSampler sampler=new ch.lkmc.shutterweave.diagnostics.ResourceSampler(); JSONObject target=report; armExportDeadline(cancel);
-        android.graphics.Bitmap bitmap=null, oriented=null;
         try {
-            cancel.throwIfCanceled(); int width=intents.getWidth(),height=intents.getHeight(); byte[] rgb=intents.getSdr(); int[] pixels=new int[width*height];
-            for(int i=0;i<pixels.length;i++) pixels[i]=0xff000000|((rgb[i*3]&255)<<16)|((rgb[i*3+1]&255)<<8)|(rgb[i*3+2]&255);
-            bitmap=android.graphics.Bitmap.createBitmap(pixels,width,height,android.graphics.Bitmap.Config.ARGB_8888); android.graphics.Matrix matrix=new android.graphics.Matrix(); matrix.postRotate(rotation);
-            oriented=android.graphics.Bitmap.createBitmap(bitmap,0,0,width,height,matrix,true); java.io.ByteArrayOutputStream base=new java.io.ByteArrayOutputStream(); if(!oriented.compress(android.graphics.Bitmap.CompressFormat.JPEG,95,base)) throw new java.io.IOException("SDR base encoding failed");
-            cancel.throwIfCanceled(); int outW=(rotation==90 || rotation==270)?height:width, outH=(rotation==90 || rotation==270)?width:height;
-            ByteBuffer dst=ch.lkmc.shutterweave.core.HdrIntentKt.rotateRgbaHalf(intents.getRgbaHalf(),width,height,rotation);
-            cancel.throwIfCanceled(); byte[] encoded=ch.lkmc.shutterweave.export.UltraHdrCodec.INSTANCE.encode(base.toByteArray(),dst,outW,outH,4f); cancel.throwIfCanceled();
+            cancel.throwIfCanceled();
+            byte[] base=encodeJpeg(intents.getSdr(),intents.getWidth(),intents.getHeight(),rotation);
+            byte[] encoded=encodeUltraHdrJpeg(base,intents,rotation,cancel);
             Uri result=ch.lkmc.shutterweave.export.JpegPublisher.publishEncoded(getContentResolver(),encoded,"Shutterweave-experimental-HDR-"+System.currentTimeMillis()+".jpg",cancel);
             boolean qualified=photoMode!=null && shotEvidence!=null && shotEvidence.getUltraHdrFileAndDisplayPassed();
             runOnUiThread(() -> {
@@ -1850,7 +1883,7 @@ public final class ProbeActivity extends Activity {
                         "Ultra HDR test JPEG saved. Viewer behavior remains unverified.");
             });
         } catch(Exception | LinkageError e) { show("Experimental Ultra HDR export failed: " + e.getMessage()); }
-        finally { if(oriented!=null && oriented!=bitmap) oriented.recycle(); if(bitmap!=null) bitmap.recycle(); sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); runOnUiThread(this::refreshPhotoActions); }
+        finally { sampler.close(); recordExportMetrics(target,sampler); exportCancellation=null; exportingPhoto.set(false); runOnUiThread(this::refreshPhotoActions); }
     }
     private void witnessDialog() {
         if(running || report==null) { show("Finish a probe first, then record the moving-light measurements."); return; }

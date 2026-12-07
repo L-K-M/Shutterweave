@@ -14,6 +14,7 @@ PACKAGE = "ch.lkmc.shutterweave"
 APK = Path(__file__).resolve().parents[1] / "app/build/outputs/apk/debug/app-debug.apk"
 
 HANDSET_SCHEMA = 2
+HANDSET_ULTRA_HDR = "03-night-hdr-ultra-hdr.jpg"
 HANDSET_TIMEOUT_SECONDS = 285
 EARLY_STOP_STEM = "05-long-exposure-early-stop"
 TRAILS_STEM = "04-light-trails-static"
@@ -210,9 +211,11 @@ class Smoke:
             if manifest.get("reports") != HANDSET_REPORTS:
                 raise RuntimeError(f"Unexpected handset reports: {manifest.get('reports')}")
             photos = manifest.get("photos")
-            if (not isinstance(photos, list)
-                    or sorted(Path(photo).stem for photo in photos) != sorted(PHOTO_WINDOWS_NS)):
-                raise RuntimeError(f"Handset photos missing or misnamed: {photos}")
+            expected = {stem + ".jpg" for stem in PHOTO_WINDOWS_NS} | {HANDSET_ULTRA_HDR}
+            if not isinstance(photos, list) or sorted(photos) != sorted(expected):
+                hdr_report = json.loads(archive.read("03-night-hdr.json"))
+                raise RuntimeError(f"Handset photos missing or misnamed: {photos}. "
+                                   f"Ultra HDR error: {hdr_report.get('ultraHdrEncodeFailure')}")
             for photo in photos:
                 if Path(photo).suffix.lower() != ".jpg":
                     raise RuntimeError(f"Handset photo is not a JPG: {photo}")
@@ -225,7 +228,7 @@ class Smoke:
         for stem, window_ns in PHOTO_WINDOWS_NS.items():
             report_name = stem + ".json"
             report = reports[report_name]
-            photo = next(p for p in photos if Path(p).stem == stem)
+            photo = stem + ".jpg"
             jpeg = photo_data[photo]
             verify_jpeg(jpeg, photo)
             if report.get("windowNs") != window_ns:
@@ -238,6 +241,16 @@ class Smoke:
             creative_frames = report.get("creativeFrames")
             if not isinstance(creative_frames, int) or creative_frames <= 0:
                 raise RuntimeError(f"{report_name}: creativeFrames={creative_frames}")
+            cadence = report.get("acceptedFrameCadence")
+            if creative_frames >= 2:
+                median = (cadence or {}).get("medianStartIntervalNs")
+                maximum = (cadence or {}).get("maxStartIntervalNs")
+                if not isinstance(median, int) or not isinstance(maximum, int) or not 0 < median <= maximum < window_ns:
+                    raise RuntimeError(f"{report_name}: invalid accepted-frame cadence {cadence}")
+            elif cadence is not None:
+                raise RuntimeError(f"{report_name}: one frame has no cadence")
+            if "maxAcceptedInternalGapNs" in report or "verifiedIntegrationNs" in report:
+                raise RuntimeError(f"{report_name}: diagnostic capture reported verified shutter timing")
             peak_pss_kb = report.get("peakMeasuredPssKb")
             if not isinstance(peak_pss_kb, (int, float)) or peak_pss_kb <= 0:
                 raise RuntimeError(f"{report_name}: peakMeasuredPssKb={peak_pss_kb}")
@@ -248,12 +261,19 @@ class Smoke:
                 raise RuntimeError(f"{report_name}: jpegEncodeMeasurement.elapsedNs={encode_ns}")
             print(f"{report_name}: windowNs={window_ns} completedWindow={completed} creativeFrames={creative_frames} "
                   f"peakMeasuredPssKb={peak_pss_kb} evidenceId={report.get('evidenceId')} "
-                  f"archiveJpeg={photo} jpegEncodeNs={encode_ns} photoBytes={len(jpeg)}", flush=True)
+                  f"archiveJpeg={photo} jpegEncodeNs={encode_ns} photoBytes={len(jpeg)} "
+                  f"acceptedFrameCadence={cadence}", flush=True)
         early_stop = reports[EARLY_STOP_STEM + ".json"]
         if (early_stop["status"] != "Stopped early; partial result"
                 or not 1_900_000_000 <= early_stop["elapsedCaptureNs"] < early_stop["windowNs"]):
             raise RuntimeError(f"Unexpected early stop: {early_stop['status']}, {early_stop['elapsedCaptureNs']} ns")
         hdr = reports["03-night-hdr.json"]
+        if hdr.get("archiveUltraHdrJpeg") != HANDSET_ULTRA_HDR or hdr.get("ultraHdrEncodeFailure"):
+            raise RuntimeError("Night HDR report did not record a successful Ultra HDR encode")
+        hdr_encode_ns = (hdr.get("ultraHdrEncodeMeasurement") or {}).get("elapsedNs")
+        if not isinstance(hdr_encode_ns, int) or hdr_encode_ns <= 0:
+            raise RuntimeError(f"Invalid Ultra HDR encode time: {hdr_encode_ns}")
+        verify_jpeg(photo_data[HANDSET_ULTRA_HDR], HANDSET_ULTRA_HDR)
         fusion = hdr.get("hdrFusionStatus")
         ratio = hdr.get("hdrMaximumExposureProductRatio")
         if fusion not in {"FUSED", "MISSING_BRACKET", "INSUFFICIENT_EXPOSURE_SEPARATION", "REGISTRATION_FAILED"}:
