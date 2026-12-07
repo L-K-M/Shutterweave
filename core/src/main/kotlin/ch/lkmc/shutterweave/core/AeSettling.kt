@@ -1,10 +1,14 @@
 package ch.lkmc.shutterweave.core
 
+internal data class AeReadback(val exposureNs: Long, val iso: Int) {
+    fun matches(exposureNs: Long, iso: Int): Boolean =
+        exposureNs == this.exposureNs && kotlin.math.abs(iso.toLong() - this.iso) * 20 <= this.iso
+}
+
 /** Filters unstable readback within a single compensation block. The camera's AE state is optional. */
 class AeSettling(private val step: Int, private val minimumHoldNs: Long) {
     private var startedAt: Long? = null
-    private var anchorExposure = 0L
-    private var anchorIso = 0
+    private var anchor: AeReadback? = null
     private var stableFrames = 0
 
     fun elapsed(timestampNs: Long): Long = startedAt?.let { timestampNs - it } ?: 0
@@ -19,9 +23,8 @@ class AeSettling(private val step: Int, private val minimumHoldNs: Long) {
             return false
         }
         // Compare against the first frame in the streak so slow drift cannot look stable.
-        if (stableFrames == 0 || exposureNs != anchorExposure || kotlin.math.abs(iso.toLong() - anchorIso) * 20 > anchorIso) {
-            anchorExposure = exposureNs
-            anchorIso = iso
+        if (stableFrames == 0 || anchor?.matches(exposureNs, iso) != true) {
+            anchor = AeReadback(exposureNs, iso)
             stableFrames = 0
         }
         stableFrames = minOf(3, stableFrames + 1)

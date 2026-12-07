@@ -1,5 +1,7 @@
 package ch.lkmc.shutterweave.core
 
+internal const val MIN_HDR_EXPOSURE_RATIO = 1.1
+
 /** Diagnostic only: assumes BT.601/sRGB and metadata exposure response. Neither is qualification. */
 class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private val height:Int, private val left:Int, private val top:Int, private val shortRequestedNs:Long, private val longRequestedNs:Long, private val recipe:StackRecipe=StackRecipe.BRACKETED, private val usesAeTags:Boolean=false) {
     enum class FusionStatus { FUSED, MISSING_BRACKET, INSUFFICIENT_EXPOSURE_SEPARATION, REGISTRATION_FAILED }
@@ -80,13 +82,13 @@ class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private 
         if (recipe != StackRecipe.BRACKETED) {
             return gradeHdrPhoto(if (recipe == StackRecipe.SHORT_ONLY) shortStack.mean() else longStack.mean())
         }
-        check(maxLongRatio>1.1) { "Applied exposure and gain do not separate the brackets" }
+        check(maxLongRatio > MIN_HDR_EXPOSURE_RATIO) { "Applied exposure and gain do not separate the brackets" }
         return checkNotNull(fuseBrackets().intents) { "Insufficient stable texture for registration" }
     }
 
     fun fuseBrackets(): Fusion {
         if (shortCount == 0 || longCount == 0) return Fusion(FusionStatus.MISSING_BRACKET, null)
-        if (maxLongRatio <= 1.1) return Fusion(FusionStatus.INSUFFICIENT_EXPOSURE_SEPARATION, maxLongRatio)
+        if (maxLongRatio <= MIN_HDR_EXPOSURE_RATIO) return Fusion(FusionStatus.INSUFFICIENT_EXPOSURE_SEPARATION, maxLongRatio)
         val pixels=width*height
         val result=processHdrReference(listOf(shortStack.mean()),listOf(longStack.mean()),
             DoubleArray(pixels){1.0},DoubleArray(pixels){1.0/(maxLongRatio*maxLongRatio)},.12f,1)

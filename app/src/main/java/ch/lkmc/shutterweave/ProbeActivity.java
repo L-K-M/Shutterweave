@@ -1003,7 +1003,7 @@ public final class ProbeActivity extends Activity {
             profileKey=new ch.lkmc.shutterweave.core.ProfileKey(Build.MODEL,firmwareDigest(),id,format==ImageFormat.RAW_SENSOR?"RAW_SENSOR":"YUV_420_888",size.getWidth(),size.getHeight(),previewSurface!=null,
                 (requestPattern()) + ":exp=" + requestedNs + ":iso=" + requestedIso + ":frame=" + requestedFrameNs + ":ae=" + requestedCompensation + ":preview=" + previewSize + ":window=" + windowNs + ":injectImage=" + fakeImageLoss + ":injectResult=" + fakeResultLoss + ":slow=" + fakeSlowConsumer + ":fastDrain=" + drainOnly + ":trial=" + (trial==null?"none":trial.useHdr?"hdr":trial.useTrails?"trails":"average"));
             if (timedShot) {
-                String values = timedAutoBracket ? ":shortAE="+shortCompensation+":longAE="+longCompensation+":settling=ae-state-v1" :
+                String values = timedAutoBracket ? ":shortAE="+shortCompensation+":longAE="+longCompensation+TimedAeBrackets.PROFILE_MARKER :
                         ":short="+requestedNs+":long="+longNs+":iso="+requestedIso+":frame="+requestedFrameNs;
                 String pattern = "photo-v1:" + photoMode + ":" + stackRecipe + values + ":preview=" + previewSize;
                 if (lensWarmup!=null) pattern+=LensWarmup.PROFILE_MARKER;
@@ -2075,6 +2075,8 @@ public final class ProbeActivity extends Activity {
         if (timedAeBrackets!=null && report!=null) {
             try {
                 report.put("longAeTimedOut",timedAeBrackets.getLongTimedOut());
+                report.put("aeSettledDriftRejected",timedAeBrackets.getDriftRejected());
+                report.put("aeSettledSeparationRejected",timedAeBrackets.getSeparationRejected());
                 report.put("aeWarmupPairs",aeWarmupPairs);
             } catch (JSONException ignored) {}
         }

@@ -14,12 +14,21 @@ class TimedAeBrackets @JvmOverloads constructor(
         private set
     private var gate = AeSettling(compensation, MINIMUM_HOLD_NS)
     private var samples = 0
+    private var shortReadback: AeReadback? = null
+    private var longReadback: AeReadback? = null
+    private var maxShortProduct = 0.0
+    private var minLongProduct = Double.POSITIVE_INFINITY
+    var driftRejected = 0
+        private set
+    var separationRejected = 0
+        private set
     var longTimedOut = false
         private set
     val requestTag: String get() = "timed-ae-block-$block-step-$compensation"
 
     fun record(timestampNs: Long, appliedStep: Int?, aeReady: Boolean?, exposureNs: Long?, iso: Int?): Boolean {
-        val accepted = gate.accept(timestampNs, appliedStep, aeReady, exposureNs, iso)
+        val accepted = gate.accept(timestampNs, appliedStep, aeReady, exposureNs, iso) &&
+            acceptReadback(checkNotNull(exposureNs), checkNotNull(iso))
         if (recipe != StackRecipe.BRACKETED || longTimedOut) return accepted
 
         if (accepted) samples++
@@ -32,6 +41,31 @@ class TimedAeBrackets @JvmOverloads constructor(
         return accepted
     }
 
+    private fun acceptReadback(exposureNs: Long, iso: Int): Boolean {
+        val isShort = compensation == short
+        val reference = if (isShort) shortReadback else longReadback
+        if (reference?.matches(exposureNs, iso) == false) {
+            driftRejected++
+            return false
+        }
+        val product = exposureNs.toDouble() * iso
+        val separated = if (isShort) product * MIN_HDR_EXPOSURE_RATIO < minLongProduct
+                        else product > maxShortProduct * MIN_HDR_EXPOSURE_RATIO
+        if (!separated) {
+            separationRejected++
+            return false
+        }
+        // Keep each compensation's first accepted settings when AE reconverges or revisits it.
+        if (isShort) {
+            if (shortReadback == null) shortReadback = AeReadback(exposureNs, iso)
+            maxShortProduct = maxOf(maxShortProduct, product)
+        } else {
+            if (longReadback == null) longReadback = AeReadback(exposureNs, iso)
+            minLongProduct = minOf(minLongProduct, product)
+        }
+        return true
+    }
+
     private fun startBlock(step: Int) {
         block++
         compensation = step
@@ -39,8 +73,9 @@ class TimedAeBrackets @JvmOverloads constructor(
         samples = 0
     }
 
-    private companion object {
-        const val MINIMUM_HOLD_NS = 300_000_000L
-        const val LONG_TIMEOUT_NS = 4_000_000_000L
+    companion object {
+        const val PROFILE_MARKER = ":settling=ae-state-v2"
+        private const val MINIMUM_HOLD_NS = 300_000_000L
+        private const val LONG_TIMEOUT_NS = 4_000_000_000L
     }
 }

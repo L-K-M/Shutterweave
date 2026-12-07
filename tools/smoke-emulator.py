@@ -77,6 +77,33 @@ def verify_handset_compensation(report):
         raise RuntimeError(f"Unexpected AE step order: {steps}")
 
 
+def verify_timed_hdr_ae(report):
+    if ":settling=ae-state-v2:" not in report["profileIdentity"]["pattern"]:
+        raise RuntimeError("Night HDR report lacks the current exposure-stability profile")
+    references = {}
+    products = {}
+    settling_frames = 0
+    for frame in report["frames"]:
+        if not frame["tag"].endswith(":sample"):
+            settling_frames += 1
+            continue
+        step = frame["requestedAeCompensation"]
+        exposure, iso = frame["exposureNs"], frame["sensitivity"]
+        anchor_exposure, anchor_iso = references.setdefault(step, (exposure, iso))
+        if step != frame["aeCompensation"] or exposure != anchor_exposure or abs(iso - anchor_iso) * 20 > anchor_iso:
+            raise RuntimeError(f"Night HDR sampled unstable exposure readback at AE step {step}")
+        products.setdefault(step, []).append(exposure * iso)
+    if len(products) not in (1, 2):
+        raise RuntimeError(f"Expected one or two sampled Night HDR levels, got {list(products)}")
+    if len(products) == 2:
+        short, long = sorted(products)
+        if min(products[long]) <= max(products[short]) * 1.1:
+            raise RuntimeError("Night HDR sampled overlapping exposure products")
+    rejected = [report.get(key) for key in ("aeSettledDriftRejected", "aeSettledSeparationRejected")]
+    if any(not isinstance(value, int) or value < 0 for value in rejected) or sum(rejected) > settling_frames:
+        raise RuntimeError(f"Invalid Night HDR exposure rejection counts: {rejected}")
+
+
 def verify_jpeg(data, name):
     if len(data) < 4 or not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
         raise RuntimeError(f"JPEG SOI/EOI check failed for {name}")
@@ -268,6 +295,7 @@ class Smoke:
                 or not 1_900_000_000 <= early_stop["elapsedCaptureNs"] < early_stop["windowNs"]):
             raise RuntimeError(f"Unexpected early stop: {early_stop['status']}, {early_stop['elapsedCaptureNs']} ns")
         hdr = reports["03-night-hdr.json"]
+        verify_timed_hdr_ae(hdr)
         if hdr.get("archiveUltraHdrJpeg") != HANDSET_ULTRA_HDR or hdr.get("ultraHdrEncodeFailure"):
             raise RuntimeError("Night HDR report did not record a successful Ultra HDR encode")
         hdr_encode_ns = (hdr.get("ultraHdrEncodeMeasurement") or {}).get("elapsedNs")

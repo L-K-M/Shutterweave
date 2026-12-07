@@ -103,7 +103,7 @@ data class ReleaseEvidence(
             return waiting("Unsupported stream or incomplete physical camera identity.")
         if (!key.requestPattern.startsWith("photo-v1:$mode:"))
             return waiting("Use a capture report for the mode being qualified.")
-        if (":shortAE=" in key.requestPattern && ":settling=ae-state-v1:" !in key.requestPattern)
+        if (":shortAE=" in key.requestPattern && "${TimedAeBrackets.PROFILE_MARKER}:" !in key.requestPattern)
             return waiting("Repeat the AE capture with exposure-settling verification.")
         if (mode == CaptureMode.LIGHT_TRAILS && ":registration=tripod-v1:" !in key.requestPattern)
             return waiting("Repeat the trail tests with the current registration algorithm.")
