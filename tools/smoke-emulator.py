@@ -78,7 +78,7 @@ def verify_handset_compensation(report):
 
 
 def verify_timed_hdr_ae(report):
-    if ":settling=ae-state-v2:" not in report["profileIdentity"]["pattern"]:
+    if ":settling=ae-state-v3:" not in report["profileIdentity"]["pattern"]:
         raise RuntimeError("Night HDR report lacks the current exposure-stability profile")
     references = {}
     products = {}
@@ -102,6 +102,9 @@ def verify_timed_hdr_ae(report):
     rejected = [report.get(key) for key in ("aeSettledDriftRejected", "aeSettledSeparationRejected")]
     if any(not isinstance(value, int) or value < 0 for value in rejected) or sum(rejected) > settling_frames:
         raise RuntimeError(f"Invalid Night HDR exposure rejection counts: {rejected}")
+    short_timeouts = report.get("aeShortBlockTimeouts")
+    if not isinstance(short_timeouts, int) or short_timeouts < 0:
+        raise RuntimeError(f"Invalid Night HDR short bracket timeout count: {short_timeouts}")
 
 
 def verify_jpeg(data, name):

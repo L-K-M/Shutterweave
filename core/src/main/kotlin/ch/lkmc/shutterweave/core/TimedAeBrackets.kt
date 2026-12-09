@@ -12,7 +12,7 @@ class TimedAeBrackets @JvmOverloads constructor(
     private var block = 0
     var compensation: Int = if (recipe == StackRecipe.LONG_ONLY) long else short
         private set
-    private var gate = AeSettling(compensation, MINIMUM_HOLD_NS)
+    private var gate = AeSettling(compensation, MINIMUM_STABLE_NS, MINIMUM_STABLE_NS)
     private var samples = 0
     private var shortReadback: AeReadback? = null
     private var longReadback: AeReadback? = null
@@ -21,6 +21,8 @@ class TimedAeBrackets @JvmOverloads constructor(
     var driftRejected = 0
         private set
     var separationRejected = 0
+        private set
+    var shortBlockTimeouts = 0
         private set
     var longTimedOut = false
         private set
@@ -34,6 +36,10 @@ class TimedAeBrackets @JvmOverloads constructor(
         if (accepted) samples++
         if (samples == framesPerBlock) {
             startBlock(if (compensation == short) long else short)
+        } else if (compensation == short && shortReadback != null && gate.elapsed(timestampNs) >= SHORT_TIMEOUT_NS) {
+            // Keep the available short samples and give the long bracket time to settle.
+            shortBlockTimeouts++
+            startBlock(long)
         } else if (!accepted && compensation == long && gate.elapsed(timestampNs) >= LONG_TIMEOUT_NS) {
             longTimedOut = true
             startBlock(short)
@@ -69,13 +75,14 @@ class TimedAeBrackets @JvmOverloads constructor(
     private fun startBlock(step: Int) {
         block++
         compensation = step
-        gate = AeSettling(step, MINIMUM_HOLD_NS)
+        gate = AeSettling(step, MINIMUM_STABLE_NS, MINIMUM_STABLE_NS)
         samples = 0
     }
 
     companion object {
-        const val PROFILE_MARKER = ":settling=ae-state-v2"
-        private const val MINIMUM_HOLD_NS = 300_000_000L
+        const val PROFILE_MARKER = ":settling=ae-state-v3"
+        private const val MINIMUM_STABLE_NS = 300_000_000L
+        private const val SHORT_TIMEOUT_NS = 2_500_000_000L
         private const val LONG_TIMEOUT_NS = 4_000_000_000L
     }
 }

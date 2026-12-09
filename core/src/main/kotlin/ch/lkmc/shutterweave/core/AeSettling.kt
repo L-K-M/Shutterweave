@@ -6,9 +6,14 @@ internal data class AeReadback(val exposureNs: Long, val iso: Int) {
 }
 
 /** Filters unstable readback within a single compensation block. The camera's AE state is optional. */
-class AeSettling(private val step: Int, private val minimumHoldNs: Long) {
+class AeSettling(
+    private val step: Int,
+    private val minimumHoldNs: Long,
+    private val minimumStableNs: Long = 0
+) {
     private var startedAt: Long? = null
     private var anchor: AeReadback? = null
+    private var stableSince = 0L
     private var stableFrames = 0
 
     fun elapsed(timestampNs: Long): Long = startedAt?.let { timestampNs - it } ?: 0
@@ -25,10 +30,12 @@ class AeSettling(private val step: Int, private val minimumHoldNs: Long) {
         // Compare against the first frame in the streak so slow drift cannot look stable.
         if (stableFrames == 0 || anchor?.matches(exposureNs, iso) != true) {
             anchor = AeReadback(exposureNs, iso)
+            stableSince = timestampNs
             stableFrames = 0
         }
         stableFrames = minOf(3, stableFrames + 1)
         val requiredHold = if (aeReady == null) maxOf(minimumHoldNs, 1_500_000_000L) else minimumHoldNs
-        return stableFrames == 3 && elapsed(timestampNs) >= requiredHold
+        return stableFrames == 3 && elapsed(timestampNs) >= requiredHold &&
+            timestampNs - stableSince >= minimumStableNs
     }
 }

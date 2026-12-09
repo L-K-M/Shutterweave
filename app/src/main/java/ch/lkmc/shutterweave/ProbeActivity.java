@@ -2075,6 +2075,7 @@ public final class ProbeActivity extends Activity {
         if (timedAeBrackets!=null && report!=null) {
             try {
                 report.put("longAeTimedOut",timedAeBrackets.getLongTimedOut());
+                report.put("aeShortBlockTimeouts",timedAeBrackets.getShortBlockTimeouts());
                 report.put("aeSettledDriftRejected",timedAeBrackets.getDriftRejected());
                 report.put("aeSettledSeparationRejected",timedAeBrackets.getSeparationRejected());
                 report.put("aeWarmupPairs",aeWarmupPairs);
