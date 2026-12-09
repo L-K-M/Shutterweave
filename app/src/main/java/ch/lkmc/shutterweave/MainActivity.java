@@ -16,7 +16,7 @@ import ch.lkmc.shutterweave.profile.ReleaseProfileStore;
 public final class MainActivity extends Activity {
     private TextView status; private PreviewController preview;
     private Spinner modes;
-    private Button captureButton;
+    private Button captureButton, permissionButton;
     private TextView qualification;
     private static final int IMPORT_ACCEPTANCE = 19;
     private static final String[] MODES = {"Night HDR", "Long Exposure", "Light Trails"};
@@ -72,8 +72,17 @@ public final class MainActivity extends Activity {
                     .setNeutralButton("Import validation record", (dialog,which) -> openAcceptanceRecord())
                     .setNegativeButton("Close",null).show();
         }); root.addView(modeStatus);
-        Button permission=new Button(this); permission.setText("Grant camera access / retry"); permission.setOnClickListener(v -> requestCamera()); root.addView(permission);
+        permissionButton=new Button(this);
+        permissionButton.setText("Grant camera access");
+        permissionButton.setOnClickListener(v -> requestCamera());
+        root.addView(permissionButton);
+        Button handsetTest = new Button(this);
+        handsetTest.setText("Run handset test");
+        handsetTest.setOnClickListener(v -> startActivity(new Intent(this, ProbeActivity.class)
+                .putExtra(ProbeActivity.EXTRA_HANDSET_TEST, true)));
+        root.addView(handsetTest);
         Button diagnostics=new Button(this); diagnostics.setText("Diagnostics and experimental trials"); diagnostics.setOnClickListener(v -> startActivity(new Intent(this,ProbeActivity.class))); root.addView(diagnostics);
+        SystemInsets.pad(root);
         setContentView(root); preview=new PreviewController(this,texture,status::setText);
         texture.setOnClickListener(v -> preview.focusAndMeter());
         modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -82,7 +91,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        status.setText("Camera access is needed for preview. Capture modes are unverified; run device validation before use.");
+        status.setText("Grant camera access to open the preview.");
     }
     private void requestCamera() {
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.CAMERA},1);
@@ -90,8 +99,13 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
         super.onRequestPermissionsResult(code,permissions,results);
-        if(code==1 && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) preview.open();
-        else status.setText("Camera permission denied. Grant it in Settings or retry to use preview.");
+        if (code!=1) return;
+        if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED) {
+            permissionButton.setVisibility(android.view.View.GONE);
+            preview.open();
+        } else {
+            status.setText("Camera permission denied. Allow access in Android Settings or try again.");
+        }
     }
     private void refreshQualification() {
         int position = modes.getSelectedItemPosition();
@@ -127,6 +141,12 @@ public final class MainActivity extends Activity {
         }, "profile-import").start();
     }
 
-    @Override protected void onResume() { super.onResume(); preview.resume(); refreshQualification(); }
+    @Override protected void onResume() {
+        super.onResume();
+        permissionButton.setVisibility(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED ?
+                android.view.View.GONE : android.view.View.VISIBLE);
+        preview.resume();
+        refreshQualification();
+    }
     @Override protected void onPause() { preview.pause(); super.onPause(); }
 }

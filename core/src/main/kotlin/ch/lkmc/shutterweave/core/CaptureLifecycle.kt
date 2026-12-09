@@ -11,6 +11,8 @@ class CaptureLifecycle(val generation: Long, startNs: Long, private val firstTim
     private var lastProgress=startNs
     private var entered=startNs
     private var lastNow=startNs
+    private val drainFrames = mutableSetOf<Long>()
+    val pendingDrainFrames: Int get() = drainFrames.size
     private fun checkClock(now: Long) { require(now>=lastNow); lastNow=now }
     fun pair(gen: Long, now: Long): Boolean {
         if(gen!=generation || phase==CapturePhase.ABORTING || phase==CapturePhase.FINISHED) return false
@@ -21,15 +23,25 @@ class CaptureLifecycle(val generation: Long, startNs: Long, private val firstTim
         accepted++; lastProgress=now; if(phase==CapturePhase.STARTING) phase=CapturePhase.CAPTURING
         return true
     }
-    fun stop(now: Long): CaptureAction {
+    fun stop(now: Long, inFlight: Set<Long> = emptySet()): CaptureAction {
         checkClock(now)
         if(phase!=CapturePhase.STARTING && phase!=CapturePhase.CAPTURING) return CaptureAction.NONE
+        drainFrames.addAll(inFlight)
         phase=CapturePhase.DRAINING; entered=now; return CaptureAction.STOP_REPEATING
     }
+    fun frameSettled(frameNumber: Long): Boolean = drainFrames.remove(frameNumber)
+
+    fun admitMatchedFrame(frameNumber: Long, inWindow: Boolean): Boolean {
+        // Delivery settles a pending frame even when its exposure began after the window.
+        val expected = phase != CapturePhase.DRAINING || frameSettled(frameNumber)
+        return expected && inWindow
+    }
+
     fun drainComplete(gen: Long, now: Long): CaptureAction {
         if(gen!=generation || phase!=CapturePhase.DRAINING) return CaptureAction.NONE
         checkClock(now)
         if(now-entered>=drainTimeoutNs) return tick(now)
+        if(drainFrames.isNotEmpty()) return CaptureAction.NONE
         phase=CapturePhase.FINISHED; return CaptureAction.CLOSE
     }
     fun tick(now: Long): CaptureAction {

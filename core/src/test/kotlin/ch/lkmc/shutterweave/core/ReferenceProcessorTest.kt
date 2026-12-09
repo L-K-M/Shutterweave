@@ -24,4 +24,31 @@ class ReferenceProcessorTest {
         assertContentEquals(bg.rgb,a.render().rgb)
         val red=frame(1f,.1f,.1f); a.add(red); a.add(frame(.1f,.12f,.1f)); assertContentEquals(red.rgb,a.render().rgb)
     }
+
+    @Test fun subpixelBackgroundShiftDoesNotPaintOverAFixedBrightEdge() {
+        val width = 5
+        val height = 5
+        val center = 2 * width + 2
+        val background = LinearFrame(width, height, FloatArray(width * height * 3) { index ->
+            val pixel = index / 3
+            if (pixel % width >= 3 && pixel / width >= 3) .9f else .1f
+        }, BooleanArray(width * height) { true })
+        val shifted = FloatArray(background.rgb.size) { index ->
+            val pixel = index / 3
+            val right = if (pixel % width == width - 1) 0 else 3
+            val down = if (pixel / width == height - 1) 0 else width * 3
+            .25f * (background.rgb[index] + background.rgb[index + right] +
+                background.rgb[index + down] + background.rgb[index + right + down])
+        }
+        val trails = LightTrailAccumulator(background, .08f)
+        trails.add(LinearFrame(width, height, shifted, background.valid))
+        assertEquals(0, trails.trailPixels)
+        assertContentEquals(background.rgb, trails.render().rgb)
+
+        val light = floatArrayOf(.95f, .55f, .15f)
+        light.copyInto(shifted, center * 3)
+        trails.add(LinearFrame(width, height, shifted, background.valid))
+        assertEquals(1, trails.trailPixels)
+        assertContentEquals(light, trails.render().rgb.copyOfRange(center * 3, center * 3 + 3))
+    }
 }

@@ -40,8 +40,10 @@ class ProfileStore(context: Context) {
         return DeviceProfile(key,evidence)
     }
     fun save(key: ProfileKey, evidence: Map<CaptureMode,ModeEvidence>) {
-        // The full hardware and scene qualification gate is not implemented yet.
-        require(evidence.values.none { it.state == QualificationState.QUALIFIED }) { "Qualification evidence is not implemented" }
+        // Accepted scene evidence belongs in ReleaseProfileStore.
+        require(evidence.values.none { it.state == QualificationState.QUALIFIED }) {
+            "Diagnostic profiles only store delivery observations"
+        }
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create profile directory" }
         val modes=JSONObject(); for((mode,entry) in evidence) modes.put(mode.name,JSONObject().put("state",entry.state.name).put("reason",entry.reason))
         val bytes=JSONObject().put("schema",1).put("identity",identity(key)).put("modes",modes).toString().toByteArray(Charsets.UTF_8)

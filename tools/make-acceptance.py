@@ -21,6 +21,8 @@ def run_summary(report):
     measured["finishRenderNs"] += export["elapsedNs"]
     if report.get("captureStartMismatch") or report.get("captureStartMissing"):
         raise ValueError("Endurance report has unresolved exposure timestamps")
+    if report.get("shortStackFallback"):
+        raise ValueError("Short HDR fallback used only the short stack. Run the Short-only control or repeat the bracketed capture")
     if report.get("physicalLensSwitchObserved"):
         raise ValueError("Endurance report switched physical lens")
     if report.get("creativeProcessingErrors") or not report.get("sdrPublished"):

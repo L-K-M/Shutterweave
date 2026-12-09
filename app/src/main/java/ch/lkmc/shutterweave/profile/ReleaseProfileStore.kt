@@ -32,6 +32,7 @@ class ReleaseProfileStore(private val context: Context) {
     fun load(mode: CaptureMode): ReleaseEvidence? = runCatching {
         file(mode).openRead().use { input -> parse(readDocument(input)).also {
             require(it.mode == mode && matchesDevice(it.key))
+            require(usesCurrentMetering(it))
             require(it.evaluate().state == QualificationState.QUALIFIED)
             if (it.key.format == "RAW_SENSOR") {
                 val calibration = loadRawCandidate()
@@ -56,6 +57,7 @@ class ReleaseProfileStore(private val context: Context) {
         }
         val evidence = parse(bytes)
         require(matchesDevice(evidence.key)) { "This acceptance record belongs to a different camera or firmware" }
+        require(usesCurrentMetering(evidence)) { "Repeat the capture tests with the current lens metering" }
         val result = evidence.evaluate()
         require(result.state == QualificationState.QUALIFIED) { result.reason }
         if (evidence.key.format == "RAW_SENSOR") {
@@ -88,6 +90,13 @@ class ReleaseProfileStore(private val context: Context) {
         val cameraManager = context.getSystemService(CameraManager::class.java)
         return key.model == Build.MODEL && key.firmware == firmwareDigest() &&
             key.camera == CameraSelector.rearWide(cameraManager)
+    }
+
+    private fun usesCurrentMetering(evidence: ReleaseEvidence): Boolean {
+        if (evidence.mode == CaptureMode.NIGHT_HDR) return true
+        val cameraManager = context.getSystemService(CameraManager::class.java)
+        return cameraManager.getCameraCharacteristics(evidence.key.camera).physicalCameraIds.isEmpty() ||
+            "${LensWarmup.PROFILE_MARKER}:" in evidence.key.requestPattern
     }
 
     private fun file(mode: CaptureMode) = AtomicFile(File(context.filesDir, "acceptance-v1/${mode.name}.json"))

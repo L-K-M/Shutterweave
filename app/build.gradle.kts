@@ -1,4 +1,5 @@
 plugins { id("com.android.application") }
+val handsetTest = providers.gradleProperty("shutterweaveHandsetTest").orNull == "true"
 android {
     namespace = "ch.lkmc.shutterweave"
     compileSdk = 36
@@ -8,8 +9,15 @@ android {
         applicationId = "ch.lkmc.shutterweave"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = 12
         versionName = "0.1.0"
+        manifestPlaceholders["shutterweaveLabel"] = "Shutterweave"
+    }
+    buildTypes.named("debug") {
+        if (handsetTest) {
+            applicationIdSuffix = ".handsettest"
+            manifestPlaceholders["shutterweaveLabel"] = "Shutterweave Handset Test"
+        }
     }
 }
 dependencies { implementation(project(":core")) }

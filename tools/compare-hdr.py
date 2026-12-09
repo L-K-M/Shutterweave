@@ -70,6 +70,8 @@ def compare(groups, rect):
             other = report["profileIdentity"]
             if report["stackRecipe"] != recipe or other != dict(identity, pattern=identity["pattern"].replace(":BRACKETED:", f":{recipe}:")):
                 raise ValueError("The stream and exposure settings must agree across the controls")
+            if report.get("shortStackFallback") or report.get("outputRecipe", recipe) != recipe:
+                raise ValueError(f"{report['evidenceId']} did not render the requested {recipe} stack. Repeat that capture")
     patches = [patch for group in captures.values() for _, patch in group]
     support = [i for i in range(len(patches[0])) if all(patch[i] is not None for patch in patches)]
     if len(support) < max(4, .8 * len(patches[0])):

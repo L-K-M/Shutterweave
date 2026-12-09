@@ -71,20 +71,75 @@ fun fuseBrackets(reference: LinearFrame, brackets: List<LinearFrame>, confidence
     return LinearFrame(reference.width, reference.height, out, valid)
 }
 
-/** Whole-color maximum transient against a fixed, independently measured background. */
-class LightTrailAccumulator(private val background: LinearFrame, private val threshold: Float) {
+/** Whole-color maximum transient above a fixed reference background. */
+class LightTrailAccumulator(private val background: LinearFrame, threshold: Float) {
+    companion object {
+        const val PROFILE_MARKER = ":trailComposite=subpixel-v1"
+    }
+
+    init { require(threshold.isFinite() && threshold >= 0) }
     private val result = background.rgb.copyOf()
     private val best = FloatArray(background.valid.size)
-    init { require(threshold.isFinite() && threshold >= 0) }
+    private val minimumDelta = trailBrightnessFloor(background, threshold)
+    val trailPixels: Int get() = best.count { it > 0f }
     fun add(frame: LinearFrame) {
         require(frame.width == background.width && frame.height == background.height)
+        val earlier = background.rgb
+        val next = frame.rgb
         for (p in background.valid.indices) {
             if (!background.valid[p] || !frame.valid[p]) continue
             val i = p * 3
-            if ((0..2).any { !frame.rgb[i + it].isFinite() || !background.rgb[i + it].isFinite() }) continue
-            val delta = 0.2126f * (frame.rgb[i] - background.rgb[i]) + 0.7152f * (frame.rgb[i+1] - background.rgb[i+1]) + 0.0722f * (frame.rgb[i+2] - background.rgb[i+2])
-            if (delta > threshold && delta > best[p]) { best[p] = delta; for (c in 0..2) result[i+c] = frame.rgb[i+c] }
+            val red = next[i]
+            val green = next[i + 1]
+            val blue = next[i + 2]
+            val oldRed = earlier[i]
+            val oldGreen = earlier[i + 1]
+            val oldBlue = earlier[i + 2]
+            if (!red.isFinite() || !green.isFinite() || !blue.isFinite() ||
+                !oldRed.isFinite() || !oldGreen.isFinite() || !oldBlue.isFinite()) continue
+            val delta = 0.2126f * (red - oldRed) + 0.7152f * (green - oldGreen) + 0.0722f * (blue - oldBlue)
+            if (delta > minimumDelta[p] && delta > best[p]) {
+                best[p] = delta
+                result[i] = red
+                result[i + 1] = green
+                result[i + 2] = blue
+            }
         }
     }
     fun render() = LinearFrame(background.width, background.height, result.copyOf(), background.valid.copyOf())
 }
+
+/** Bound the brightness a static edge could gain from half a pixel of residual shift per axis. */
+private fun trailBrightnessFloor(background: LinearFrame, threshold: Float): FloatArray {
+    val width = background.width
+    val lastColumn = width - 1
+    val lastRow = background.height - 1
+    val luminance = FloatArray(background.valid.size) { p ->
+        val i = p * 3
+        if (background.valid[p]) {
+            .2126f * background.rgb[i] + .7152f * background.rgb[i + 1] + .0722f * background.rgb[i + 2]
+        } else Float.NaN
+    }
+    return FloatArray(luminance.size) { p ->
+        val x = p % width
+        val y = p / width
+        val center = luminance[p]
+        var brightest = center
+        for (dy in -1..1) {
+            val row = (y + dy).coerceIn(0, lastRow) * width
+            val vertical = finiteOr(luminance[row + x], center)
+            for (dx in -1..1) {
+                if (dx == 0 && dy == 0) continue
+                val column = (x + dx).coerceIn(0, lastColumn)
+                val horizontal = finiteOr(luminance[y * width + column], center)
+                val diagonal = finiteOr(luminance[row + column], center)
+                // A bilinear patch has its maximum at a corner of this half-pixel region.
+                val displaced = .25f * (center + horizontal + vertical + diagonal)
+                brightest = maxOf(brightest, displaced)
+            }
+        }
+        threshold + (brightest - center)
+    }
+}
+
+private fun finiteOr(value: Float, fallback: Float): Float = if (value.isFinite()) value else fallback
