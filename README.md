@@ -7,6 +7,25 @@
 
 Shutterweave is an offline, foreground Android camera for tripod use. Choose Night HDR, Long Exposure, or Light Trails and a capture window up to 60 seconds. Unverified devices can take trial photographs and export diagnostic evidence. Modes become qualified per configuration after device and scene acceptance.
 
+## Taking a photo
+
+1. Rest the phone on a tripod and allow camera access. Tap a point in the viewfinder to focus and meter where supported. The grid and self-timer are in the top bar.
+2. Choose a mode and drag **Duration** or tap its value to enter 1–60 seconds. Each mode remembers its own duration. Use the information button for a guide and validation status.
+3. Tap the shutter. The preview updates as frames accumulate. The ring tracks elapsed capture time. The center square stops early and lets you keep or discard a partial result.
+4. Completed shots save as JPEGs in `Pictures/Shutterweave`. Inspect a saved photo by tapping the result or the last-photo thumbnail. Tap to zoom, pinch or drag to inspect detail. **Share** sends the original file through Android’s chooser. **Gallery** opens a separate viewer.
+
+| Mode | Subject | What the camera does |
+| --- | --- | --- |
+| Night HDR | Lights and dark detail in a still scene | Combines short and long stacks. Start with 10 seconds. If the levels cannot be combined, the result identifies a short-only fallback. A successful merge also offers an optional Ultra HDR test copy on trial devices. |
+| Long Exposure | Water, clouds or traffic | Averages frames over the selected time. This is the initial mode. |
+| Light Trails | Moving lights against a stable, detailed background | Aligns frames and accumulates bright changes. The background needs enough texture to register. |
+
+Until a matching device record is installed, quick captures are labeled **Trial**. They use the bounded processed stream up to 0.4 MP (800 × 480 in the Mate XT tests). Duration measures the capture window. Actual light collection is shown only with verified timing. **Camera options → Advanced capture** exposes stream choices, manual bracket controls, trail threshold, explicit saves and evidence export. Long Exposure can try up to 2 MP there. Higher resolutions can cost frame coverage.
+
+**Camera options → Compare HDR** starts the [focused test](docs/handset-runbook.md) with one tap. **Run handset test** runs the longer multi-mode suite. Both save local ZIPs containing photos. Share only scenes you intend to disclose.
+
+## Build and install
+
 Build with JDK 21, Android SDK platform 36, NDK 28.2.13676358, CMake 3.22.1, and the pinned Gradle Wrapper. Set `ANDROID_HOME` to the SDK directory.
 
 ```sh
@@ -15,7 +34,7 @@ scripts/build.sh --clean --install
 
 The build script assembles the debug APK, runs unit tests and lint, and replays generated fixtures. Omit `--clean` for an incremental build or `--install` to skip ADB. When more than one device is connected, set `ANDROID_SERIAL` to the serial shown by `adb devices`.
 
-Use `scripts/build.sh --handset --install` to install the standalone **Shutterweave Handset Test** alongside a release-signed copy. It has the same capture workflows. **Run handset test** saves two 60-second Long Exposure runs, a Night HDR trial, a 60-second Light Trails run, a stop-and-reopen check, exposure reports, and the available photos in one ZIP.
+Use `scripts/build.sh --handset --install` to install the standalone **Shutterweave Handset Test** alongside a release-signed copy. It has the same capture workflows. **Camera options → Run handset test** saves two 60-second Long Exposure runs, a Night HDR trial, a 60-second Light Trails run, a stop-and-reopen check, exposure reports, and the available photos in one ZIP.
 
 To prepare a local signed release, also install Android Build-Tools 36.0.0. Set `JAVA_HOME` to JDK 21 and use an existing release key. Provide the key password and store password through your environment or secret manager.
 
@@ -32,9 +51,11 @@ CI releases use the same key through repository secrets: `SHUTTERWEAVE_KEYSTORE_
 
 To test an installed emulator, run `tools/smoke-emulator.py emulator-PORT` with the serial from `adb devices`. It exercises capture, early stop, SDR save, and reopening. Add `--endurance` for two 60-second runs. Run the independent report and imaging tool tests with `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
-Launch Shutterweave and grant Camera access. Tap the preview to focus and meter. Choose a mode and window, then open its capture screen. Press **Start capture**, **Stop capture** if you want a partial shot, and **Save SDR JPEG** when its result appears. Look in `Pictures/Shutterweave` or tap **View saved photo**.
+Use `--comparison` on the emulator smoke command to check the twelve linear HDR files or `--handset-test` to inspect the full suite. For the standalone build also pass `--package ch.lkmc.shutterweave.handsettest --apk dist/Shutterweave-Handset-Test-v13.apk`.
 
-Use **Diagnostics and experimental trials** for camera inventory, stream tests and codec controls. Follow the [handset runbook](docs/handset-runbook.md), then package measured results using the [acceptance instructions](docs/acceptance-records.md). See the [validation record](docs/validation-record.md) for passed checks and pending physical tests.
+## Diagnostics
+
+Use **Camera options → Camera diagnostics** for camera inventory, stream tests and codec controls. Follow the [handset runbook](docs/handset-runbook.md), then package measured results using the [acceptance instructions](docs/acceptance-records.md). See the [validation record](docs/validation-record.md) for passed checks and pending physical tests.
 
 For a retained YUV diagnostic sample, read its `layout.json` and replay it on the host with explicitly selected geometry and an assumed BT.601 range:
 
@@ -44,7 +65,7 @@ For a retained YUV diagnostic sample, read its `layout.json` and replay it on th
 
 Replace the dimensions and crop origin with the sample's values. This diagnostic view is not a calibrated color or exposure result.
 
-The diagnostic trials use an assumed BT.601 limited-range transform and label integration unverified. To test an average or trails trial, choose the mode on the launcher and open the capture trial. The separate diagnostics processor can compare the no-copy and owned-copy paths. These trials do not qualify a mode.
+The diagnostic trials use an assumed BT.601 limited-range transform and label integration unverified. For manual trials, choose the mode on the launcher and open **Advanced capture**. The separate diagnostics processor can compare the no-copy and owned-copy paths. These trials do not qualify a mode.
 
 The optional host Ultra HDR smoke test requires CMake, Python, and libjpeg-turbo's `cjpeg`/`djpeg`. Check out libultrahdr v2.0.2 at the revision in the script, then run `tools/ultrahdr-smoke.sh /path/to/libultrahdr /path/to/output-dir`. Use it before running viewer tests on the actual app output.
 

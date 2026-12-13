@@ -48,3 +48,52 @@ class MatchedHdrTest(unittest.TestCase):
             groups["BRACKETED"][1] = groups["BRACKETED"][0]
             with self.assertRaisesRegex(ValueError, "four independent runs"):
                 compare(groups, (0, 0, 8, 4))
+
+
+class HandsetBundleTest(unittest.TestCase):
+    def bundle(self, directory, interrupted=False, fallback=False, duplicate=False):
+        from io import BytesIO
+        path = Path(directory, "test.zip")
+        with ZipFile(path, "w") as archive:
+            names = []
+            for frame in range(4):
+                for recipe in ("SHORT_ONLY", "BRACKETED", "LONG_ONLY"):
+                    name = f"{frame}-{recipe}.zip"
+                    names.append(name)
+                    raw = BytesIO()
+                    value = .02 if recipe == "SHORT_ONLY" else .01
+                    sign = 1 if frame % 2 else -1
+                    rgb = [channel for i in range(16)
+                           for channel in [.2 + sign * value * (-1 if i % 2 else 1)] * 3]
+                    profile = dict(pattern=f"photo-v1:NIGHT_HDR:{recipe}:shortAE=-3:longAE=0:physical=2")
+                    report = dict(completedWindow=True, evidenceId=name, windowNs=10000000000,
+                                  profileIdentity=profile, stackRecipe=recipe, outputRecipe=recipe,
+                                  outputWidth=4, outputHeight=4, hdrFusionStatus="FUSED",
+                                  shortStackFallback=fallback and recipe == "BRACKETED",
+                                  frames=[dict(tag="level:sample", requestedAeCompensation=step,
+                                               exposureNs=1 if step == -3 else 3, sensitivity=50)
+                                          for step in ([-3, 0] if recipe == "BRACKETED" else
+                                                       [-3] if recipe == "SHORT_ONLY" else [0])])
+                    with ZipFile(raw, "w") as inner:
+                        inner.writestr("report.json", json.dumps(report))
+                        inner.writestr("reference.pfm", b"PF\n4 4\n-1.0\n" + struct.pack("<48f", *rgb))
+                        validity = bytes([0 if recipe == "LONG_ONLY" and i >= 8 else 255 for i in range(16)])
+                        inner.writestr("validity.pgm", b"P5\n4 4\n255\n" + validity)
+                    archive.writestr(name, raw.getvalue())
+            if duplicate:
+                names[1] = names[0]
+            archive.writestr("manifest.json", json.dumps(dict(schema=3, interrupted=interrupted,
+                                                              comparisons=names)))
+        return path
+
+    def test_auto_comparison(self):
+        tool = import_script("compare-hdr")
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.bundle(directory)
+            result = tool.compare_bundle(path, (0, 0, 4, 2), (0, 2, 4, 2))
+            self.assertTrue(result["shadowNoisePassed"])
+            self.assertEqual(result["highlight"]["lostInLongPixels"], 8)
+            self.assertGreater(result["highlight"]["edgeContrast"]["BRACKETED"][0], 0)
+            for fault in ("interrupted", "fallback", "duplicate"):
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    tool.compare_bundle(self.bundle(directory, **{fault: True}), (0, 0, 4, 2))

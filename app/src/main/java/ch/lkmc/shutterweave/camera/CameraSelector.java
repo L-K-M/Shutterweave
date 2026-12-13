@@ -30,6 +30,11 @@ public final class CameraSelector {
         }
         return best==null ? fallback : best;
     }
+    public static Size boundedSize(Size[] sizes, long cap) {
+        Comparator<Size> byArea=Comparator.comparingLong(s -> (long)s.getWidth()*s.getHeight());
+        return Arrays.stream(sizes).filter(s -> (long)s.getWidth()*s.getHeight()<=cap)
+                .max(byArea).orElseGet(() -> Arrays.stream(sizes).min(byArea).orElseThrow(IllegalArgumentException::new));
+    }
     public static Size previewSize(CameraCharacteristics characteristics) {
         StreamConfigurationMap map=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes=map==null ? null : map.getOutputSizes(SurfaceTexture.class);

@@ -8,19 +8,26 @@ import math
 from pathlib import Path
 from statistics import fmean
 import sys
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
+
+RECIPES = ("BRACKETED", "SHORT_ONLY", "LONG_ONLY")
+
+
+def read_entry(archive, name, limit):
+    if archive.namelist().count(name) != 1 or archive.getinfo(name).file_size > limit:
+        raise ValueError(f"Missing, duplicate or oversized entry {name}")
+    return archive.read(name)
 
 
 def load(path, rect):
     with ZipFile(path) as archive:
-        with archive.open("report.json") as report_file:
-            report = json.load(report_file)
+        report = json.loads(read_entry(archive, "report.json", 8 * 1024 * 1024))
         if not report["completedWindow"] or report.get("creativeProcessingErrors"):
             raise ValueError(f"{path}: incomplete stack or processing failure")
         raster = read_raster(archive, "reference.pfm", b"PF", b"-1.0", 12)
         validity = read_raster(archive, "validity.pgm", b"P5", b"255", 1)
     (width, height), colors = raster
-    if validity[0] != (width, height):
+    if validity[0] != (width, height) or (report["outputWidth"], report["outputHeight"]) != (width, height):
         raise ValueError(f"{path}: mismatched raster dimensions")
     valid = validity[1]
     x, y, w, h = rect
@@ -41,10 +48,7 @@ def load(path, rect):
 
 
 def read_raster(archive, name, magic, scale, bytes_per_pixel):
-    info = archive.getinfo(name)
-    if info.file_size > 8 * 1024 * 1024:
-        raise ValueError(f"{name}: oversized output")
-    raster = BytesIO(archive.read(info))
+    raster = BytesIO(read_entry(archive, name, 8 * 1024 * 1024))
     if raster.readline().strip() != magic:
         raise ValueError(f"{name}: invalid magic")
     width, height = map(int, raster.readline().split())
@@ -57,8 +61,13 @@ def read_raster(archive, name, magic, scale, bytes_per_pixel):
 
 
 def compare(groups, rect):
-    recipes = ("BRACKETED", "SHORT_ONLY", "LONG_ONLY")
-    captures = {recipe: [load(path, rect) for path in groups[recipe]] for recipe in recipes}
+    captures = {recipe: [load(path, rect) for path in groups[recipe]] for recipe in RECIPES}
+    return compare_captures(captures)
+
+
+def compare_captures(captures):
+    if any(len(captures[recipe]) != 4 for recipe in RECIPES):
+        raise ValueError("Use four runs per recipe")
     runs = [report for group in captures.values() for report, _ in group]
     if len({r["evidenceId"] for r in runs}) != 12 or len({r["windowNs"] for r in runs}) != 1:
         raise ValueError("Use four independent runs per recipe with the same window")
@@ -101,17 +110,99 @@ def compare(groups, rect):
                 validPatchPixels=len(support), captureIds=[r["evidenceId"] for r in runs])
 
 
+def highlight_detail(groups, width):
+    # Use the same adjacent pixels in both stacks. Invalid long samples can
+    # indicate clipping or poor registration, so this remains a diagnostic.
+    support = {i for i in range(len(groups["BRACKETED"][0]))
+               if all(p[i] is not None for k in ("BRACKETED", "SHORT_ONLY") for p in groups[k])
+               and all(p[i] is None for p in groups["LONG_ONLY"])}
+    edges = [(i, j) for i in support for j in (i + 1, i + width)
+             if j in support and (j == i + width or j % width != 0)]
+
+    def contrast(patch):
+        if not edges:
+            return None
+        return fmean(abs(patch[i] - patch[j]) / max(1e-9, patch[i] + patch[j]) for i, j in edges)
+
+    return dict(lostInLongPixels=len(support), adjacentPairs=len(edges),
+                edgeContrast={k: [contrast(patch) for patch in groups[k]]
+                              for k in ("SHORT_ONLY", "BRACKETED")})
+
+
+def compare_bundle(path, rect, highlight=None):
+    groups = {recipe: [] for recipe in RECIPES}
+    bright = {recipe: [] for recipe in RECIPES}
+    levels = {}
+    with ZipFile(path) as archive:
+        manifest = json.loads(read_entry(archive, "manifest.json", 65536))
+        names = manifest.get("comparisons")
+        if (manifest.get("schema") != 3 or manifest.get("interrupted") is not False
+                or not isinstance(names, list) or len(names) != 12
+                or not all(isinstance(name, str) and name.endswith(".zip") for name in names)
+                or len(set(names)) != 12):
+            raise ValueError("Use one uninterrupted HDR comparison with all 12 linear files")
+        for name in names:
+            inner = BytesIO(read_entry(archive, name, 16 * 1024 * 1024))
+            report, patch = load(inner, rect)
+            recipe = report["stackRecipe"]
+            if (recipe not in RECIPES or report.get("outputRecipe") != recipe
+                    or report.get("shortStackFallback") is not False
+                    or recipe == "BRACKETED" and report.get("hdrFusionStatus") != "FUSED"):
+                raise ValueError(f"{name} did not render the requested stack")
+            pattern = report["profileIdentity"]["pattern"]
+            if (not pattern.startswith(f"photo-v1:NIGHT_HDR:{recipe}:") or ":physical=" not in pattern
+                    or pattern.endswith(":physical=mixed") or report.get("physicalLensSwitchObserved")):
+                raise ValueError(f"{name} lacks a stable camera identity")
+            fields = dict(entry.split("=", 1) for entry in pattern.split(":") if "=" in entry)
+            low, high = int(fields["shortAE"]), int(fields["longAE"])
+            expected = {"SHORT_ONLY": {low}, "LONG_ONLY": {high}, "BRACKETED": {low, high}}
+            seen = set()
+            for frame in report["frames"]:
+                if not frame["tag"].endswith(":sample"):
+                    continue
+                step = frame["requestedAeCompensation"]
+                seen.add(step)
+                exposure, gain = frame["exposureNs"], frame["sensitivity"]
+                if min(exposure, gain) <= 0:
+                    raise ValueError(f"{name} lacks a usable exposure readback")
+                levels.setdefault(step, []).append((exposure, gain))
+            if low >= high or seen != expected[recipe]:
+                raise ValueError(f"{name} lacks settled exposure samples")
+            groups[recipe].append((report, patch))
+            if highlight is not None:
+                inner.seek(0)
+                bright[recipe].append(load(inner, highlight)[1])
+    result = compare_captures(groups)
+    result["exposureRanges"] = {}
+    for step, readings in levels.items():
+        exposure, gain = zip(*readings)
+        if max(exposure) > 1.05 * min(exposure) or max(gain) > 1.05 * min(gain):
+            raise ValueError(f"Exposure or gain changed by more than 5% across repeats at step {step}")
+        result["exposureRanges"][step] = dict(exposureNs=[min(exposure), max(exposure)], iso=[min(gain), max(gain)])
+    if highlight is not None:
+        result["highlight"] = highlight_detail(bright, highlight[2])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shadow", type=int, nargs=4, required=True, metavar=("X", "Y", "W", "H"))
+    parser.add_argument("--highlight", type=int, nargs=4, metavar=("X", "Y", "W", "H"))
+    parser.add_argument("--bundle", type=Path, help="One HDR comparison ZIP from Camera options")
     for flag in ("bracketed", "short-only", "long-only"):
-        parser.add_argument(f"--{flag}", type=Path, required=True, nargs=4)
+        parser.add_argument(f"--{flag}", type=Path, nargs=4)
     args = parser.parse_args()
+    groups = {"BRACKETED": args.bracketed, "SHORT_ONLY": args.short_only, "LONG_ONLY": args.long_only}
+    if args.bundle:
+        if any(groups.values()):
+            parser.error("Choose either --bundle or the individual stacks")
+    elif not all(groups.values()) or args.highlight:
+        parser.error("Supply all three groups of stacks or --bundle. --highlight requires --bundle")
     try:
-        result = compare({"BRACKETED": args.bracketed, "SHORT_ONLY": args.short_only,
-                          "LONG_ONLY": args.long_only}, args.shadow)
+        result = (compare_bundle(args.bundle, args.shadow, args.highlight) if args.bundle
+                  else compare(groups, args.shadow))
         print(json.dumps(result, indent=2, allow_nan=False))
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, BadZipFile, RuntimeError) as error:
         parser.exit(2, f"Cannot compare stacks: {error}\n")
 
 

@@ -63,10 +63,11 @@ class CreativeHdrTrial @JvmOverloads constructor(private val width:Int, private 
         StackRecipe.SHORT_ONLY -> shortCount > 0
         StackRecipe.LONG_ONLY -> longCount > 0
     }
-    fun meter(): BracketPlan? {
+    fun meter(): BracketPlan? = measurement()?.plan
+    fun measurement(): BracketMeasurement? {
         if (shortCount==0) return null
         val longer = if (longCount>0) longStack.mean() else null
-        return meterBracketPair(shortStack.mean(), longer, shortRequestedNs, longRequestedNs)
+        return measureBrackets(shortStack.mean(), longer, shortRequestedNs, longRequestedNs)
     }
 
     fun preview(): ByteArray = renderSdr(if (shortCount > 0) shortStack.mean() else longStack.mean())

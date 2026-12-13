@@ -129,7 +129,7 @@ class Smoke:
             for _ in range(7):
                 try:
                     nodes = self.nodes()
-                    if any(text in n.get("text", "") for n in nodes):
+                    if any(text in (n.get("text", "") or n.get("content-desc", "")) for n in nodes):
                         return nodes
                 except (subprocess.CalledProcessError, ElementTree.ParseError):
                     time.sleep(.25)
@@ -138,7 +138,7 @@ class Smoke:
         while True:
             try:
                 nodes = self.nodes()
-                if any(text in n.get("text", "") for n in nodes):
+                if any(text in (n.get("text", "") or n.get("content-desc", "")) for n in nodes):
                     return nodes
             except (subprocess.CalledProcessError, ElementTree.ParseError):
                 pass
@@ -148,14 +148,14 @@ class Smoke:
 
     def click(self, text, nodes=None):
         for node in self.expect(text) if nodes is None else nodes:
-            if node.get("text") == text:
+            if text in (node.get("text"), node.get("content-desc")):
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
                 self.call("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
                 return
         raise RuntimeError(f"No control with label {text!r}")
 
     def set_window(self, seconds):
-        nodes = self.expect("START CAPTURE")
+        nodes = self.expect("Start capture")
         for node in nodes:
             if node.get("content-desc") == "Capture window in seconds":
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
@@ -170,13 +170,13 @@ class Smoke:
     def endurance(self):
         self.set_window(60)
         for kind in ("cold", "warm"):
-            self.click("START CAPTURE")
+            self.click("Start capture")
             self.expect("Elapsed")
             time.sleep(58)
             completed = self.expect("Capture window complete")
             summary = next(n.get("text") for n in completed if "Capture window complete" in n.get("text", ""))
             print(f"60-second {kind}: {summary}", flush=True)
-            self.click("SAVE SDR JPEG", completed)
+            self.click("Save SDR JPEG", completed)
             self.expect("SDR JPEG saved")
 
     def expect_chooser(self):
@@ -194,31 +194,34 @@ class Smoke:
 
     def hdr_ae(self, package=PACKAGE, apk=APK):
         self.open(package, apk)
-        self.click("OPEN CAPTURE TRIAL")
+        self.click("Night HDR")
+        self.click("Camera options")
+        self.click("Advanced capture")
         self.click("RAW Bayer")
         self.click("Processed YUV AE compensation")
         self.click("Bracketed stack")
         self.click("Short-only control")
-        self.click("START CAPTURE")
+        self.click("Start capture")
         self.expect("Capture window complete. Trial HDR:")
-        self.click("SAVE SDR JPEG")
+        self.click("Save SDR JPEG")
         self.expect("SDR JPEG saved")
-        self.click("SHARE SAVED PHOTO")
+        self.click("Share saved photo")
         self.expect_chooser()
         self.call("shell", "input", "keyevent", "4")
         self.click("Short-only control")
         self.click("Bracketed stack")
         self.set_window(1)
-        self.click("START CAPTURE")
+        self.click("Start capture")
         self.expect("This result uses the short stack")
-        self.click("SAVE SDR JPEG")
+        self.click("Save SDR JPEG")
         self.expect("SDR JPEG saved")
         print("AE short-only capture and short-stack fallback both published SDR", flush=True)
 
     def handset_test(self, package=PACKAGE, apk=APK):
         self.open(package, apk)
         started = time.monotonic()
-        self.click("RUN HANDSET TEST")
+        self.click("Camera options")
+        self.click("Run handset test")
         nodes = self.expect("Handset test saved.", timeout=HANDSET_TIMEOUT_SECONDS)
         status = next(n.get("text") for n in nodes if "Handset test saved." in n.get("text", ""))
         match = re.search(r"Shutterweave-handset-\d+\.zip", status)
@@ -349,37 +352,73 @@ class Smoke:
         verify_handset_compensation(compensation)
         print(f"{COMPENSATION_REPORT}: matched={compensation['matched']} "
               f"aeTimedOutBlocks={compensation['aeTimedOutBlocks']} status={compensation.get('status')}", flush=True)
-        self.click("SHARE ZIP")
+        self.click("Share ZIP")
         self.expect_chooser()
         self.call("shell", "input", "keyevent", "4")
         print(f"{name}: {delivery['matched']} repeating pairs, {compensation['matched']} ladder pairs, "
               f"{len(photos)} photos, {time.monotonic() - started:.1f}s", flush=True)
 
-    def run(self):
-        self.call("wait-for-device")
-        self.call("install", "-r", "-g", str(APK))
-        self.call("shell", "am", "force-stop", PACKAGE)
-        self.call("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
-        self.click("Night HDR")
+    def comparison(self, package=PACKAGE, apk=APK):
+        self.open(package, apk)
+        self.click("Camera options")
+        self.click("Compare HDR")
+        nodes = self.expect("HDR comparison saved.", timeout=300)
+        status = next(n.get("text") for n in nodes if "HDR comparison saved." in n.get("text", ""))
+        name = re.search(r"Shutterweave-HDR-\d+\.zip", status).group()
+        contents = subprocess.check_output(
+            [*self.adb, "exec-out", "cat", f"/sdcard/Download/{name}"], timeout=60
+        )
+        with ZipFile(io.BytesIO(contents)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            if manifest["interrupted"] or manifest["schema"] != 3 or archive.testzip() is not None:
+                raise RuntimeError("Interrupted or corrupt HDR comparison")
+            if len(set(manifest["comparisons"])) != 12:
+                raise RuntimeError("Expected twelve independent linear files")
+            recipes = []
+            ids = set()
+            for filename in manifest["comparisons"]:
+                with ZipFile(io.BytesIO(archive.read(filename))) as stack:
+                    report = json.loads(stack.read("report.json"))
+                    if not report["completedWindow"] or report["windowNs"] != 10_000_000_000:
+                        raise RuntimeError(f"Invalid control window in {filename}")
+                    for entry in ("reference.pfm", "validity.pgm"):
+                        if not stack.read(entry):
+                            raise RuntimeError(f"Missing {entry} in {filename}")
+                    ids.add(report["evidenceId"])
+                    recipes.append(report["stackRecipe"])
+            if len(ids) != 12 or sorted(recipes) != sorted(["BRACKETED", "SHORT_ONLY", "LONG_ONLY"] * 4):
+                raise RuntimeError("Expected four independent captures per recipe")
+        print(f"{name} contains 12 complete linear files. Image quality needs separate checks.", flush=True)
+
+    def run(self, package=PACKAGE, apk=APK):
+        self.open(package, apk)
         self.click("Long Exposure")
-        self.click("OPEN CAPTURE TRIAL")
-        controls = self.expect("START CAPTURE")
-        self.click("START CAPTURE", controls)
-        time.sleep(2.7)
-        self.click("STOP CAPTURE", controls)
-        partial = self.expect("partial result")
-        print(next(n.get("text") for n in partial if "partial result" in n.get("text", "")), flush=True)
-        self.click("SAVE SDR JPEG", partial)
-        self.expect("SDR JPEG saved")
-        self.click("START CAPTURE")
-        completed = self.expect("Capture window complete")
-        print(next(n.get("text") for n in completed if "Capture window complete" in n.get("text", "")), flush=True)
+        # uiautomator waits for idle and can miss a continuously updated timer.
+        # The stop control replaces the shutter under the user's thumb.
+        controls = self.expect("Take photo")
+        self.click("Take photo", controls)
+        time.sleep(2.5)
+        self.click("Take photo", controls)
+        self.expect("Partial")
+        self.click("Save photo")
+        saved = self.expect("Photo saved")
+        self.click("Share", saved)
+        self.expect_chooser()
+        self.call("shell", "input", "keyevent", "4")
+        self.click("Take another")
+        for mode in ("Long Exposure", "Light Trails", "Night HDR"):
+            self.click(mode)
+            self.click("Take photo")
+            result = self.expect("Photo saved", timeout=90)
+            print(mode, next(n.get("text") for n in result if "frames" in n.get("text", "")), flush=True)
+            self.click("Take another", result)
         gallery = self.call("shell", "content", "query", "--uri", "content://media/external/images/media",
                             "--projection", "_display_name:width:height:is_pending")
-        photos = [line for line in gallery.splitlines() if "Shutterweave-test" in line]
-        if not photos or "is_pending=0" not in photos[-1]:
-            raise RuntimeError("No published Shutterweave JPEG in MediaStore")
-        print(photos[-1], flush=True)
+        for mode in ("LONG_EXPOSURE", "LIGHT_TRAILS", "NIGHT_HDR"):
+            photos = [line for line in gallery.splitlines() if f"Shutterweave-{mode}-" in line]
+            if not photos or "is_pending=0" not in photos[-1]:
+                raise RuntimeError(f"No published {mode} JPEG in MediaStore")
+            print(photos[-1], flush=True)
 
 
 def main():
@@ -387,6 +426,7 @@ def main():
     parser.add_argument("serial", help="emulator serial from adb devices")
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--endurance", action="store_true", help="follow with cold and warm 60-second shots")
+    parser.add_argument("--comparison", action="store_true", help="verify the one-tap HDR comparison")
     parser.add_argument("--handset-test", action="store_true", help="verify the one-tap report ZIP")
     parser.add_argument("--hdr-ae", action="store_true", help="verify AE short-only and short fallback outputs")
     parser.add_argument("--package", default=PACKAGE, help="application ID for a standalone test APK")
@@ -395,14 +435,20 @@ def main():
     if not args.serial.startswith("emulator-"):
         parser.error("Use an Android emulator for this smoke test")
     smoke = Smoke(args.adb, args.serial)
+    if args.comparison:
+        smoke.comparison(args.package, args.apk)
+        return
     if args.handset_test:
         smoke.handset_test(args.package, args.apk)
         return
     if args.hdr_ae:
         smoke.hdr_ae(args.package, args.apk)
         return
-    smoke.run()
+    smoke.run(args.package, args.apk)
     if args.endurance:
+        smoke.click("Long Exposure")
+        smoke.click("Camera options")
+        smoke.click("Advanced capture")
         smoke.endurance()
 
 
