@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -79,6 +82,8 @@ internal fun Context.action(value: String, primary: Boolean = false, click: () -
 /** The stop target stays inside the same ring as the shutter. The arc follows elapsed capture time. */
 internal class Shutter(context: Context, private val stop: Boolean = false) : ImageButton(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private lateinit var cap: Shader
+    private lateinit var bezel: Shader
     var cancelling = false
     var progress = 0f
         set(value) { field = value.coerceIn(0f, 1f); invalidate() }
@@ -88,22 +93,56 @@ internal class Shutter(context: Context, private val stop: Boolean = false) : Im
         contentDescription = if (stop) "Stop capture" else "Take photo"
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w == 0 || h == 0) return
+        cap = RadialGradient(-w * .08f, -h * .12f, h * .51f, intArrayOf(
+            0xfffffcf5.toInt(), 0xffe9ecf0.toInt(), 0xff9facb7.toInt()
+        ), floatArrayOf(0f, .8f, 1f), Shader.TileMode.CLAMP)
+        bezel = LinearGradient(-w * .4f, -h * .4f, w * .4f, h * .4f, intArrayOf(
+            WHITE, 0xff58687a.toInt(), 0xff273443.toInt(), MUTED
+        ), null, Shader.TileMode.CLAMP)
+    }
+
     override fun onDraw(canvas: Canvas) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = minOf(cx, cy) - context.dp(5)
+        val d = resources.displayMetrics.density
+        val r = minOf(width, height) / 2f - 3*d
+        val active = stop || cancelling
+        canvas.save()
+        canvas.translate(width / 2f, height / 2f)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = context.dp(3).toFloat()
-        paint.color = if (stop || cancelling) MUTED else WHITE
-        canvas.drawCircle(cx, cy, r, paint)
+        paint.strokeWidth = 2*d
+        paint.shader = bezel
+        canvas.drawCircle(0f, 0f, r, paint)
+        paint.shader = null
         paint.color = AMBER
-        canvas.drawArc(cx-r, cy-r, cx+r, cy+r, -90f, 360 * progress, false, paint)
+        paint.strokeWidth = 3*d
+        canvas.drawArc(-r, -r, r, r, -90f, 360 * progress, false, paint)
+        canvas.save()
+        for (i in 0 until 60) {
+            val major = i % 5 == 0
+            paint.color = when {
+                i < progress * 60 || (i == 0 && !active) -> AMBER
+                major -> MUTED
+                else -> 0xff586979.toInt()
+            }
+            paint.strokeWidth = if (major) 1.6f*d else d
+            canvas.drawLine(0f, 3*d-r, 0f, (if (major) 7 else 5)*d-r, paint)
+            canvas.rotate(6f)
+        }
+        canvas.restore()
         paint.style = Paint.Style.FILL
-        paint.color = if (stop || cancelling) STOP else if (isPressed || isFocused) AMBER else WHITE
-        if (stop || cancelling) {
-            val half = r * .4f
-            canvas.drawRoundRect(cx-half, cy-half, cx+half, cy+half, half/4, half/4, paint)
-        } else canvas.drawCircle(cx, cy, r - context.dp(5), paint)
+        val face = r - (if (isPressed) 12 else 9)*d
+        paint.color = if (active) INK else AMBER
+        if (!active && !isPressed && !isFocused) paint.shader = cap
+        canvas.drawCircle(0f, 0f, face, paint)
+        paint.shader = null
+        if (active) {
+            paint.color = if (isPressed || isFocused) WHITE else STOP
+            val half = face * .48f
+            canvas.drawRoundRect(-half, -half, half, half, 4*d, 4*d, paint)
+        }
+        canvas.restore()
     }
 }
 

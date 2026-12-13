@@ -1,5 +1,13 @@
 # Shutterweave
 
+## Light Loom prototype
+
+Open **Camera options → Try Light Trails demo**, or tap **Try Light Trails demo** before granting camera access. Wait four seconds, then drag the colored threads back under the photograph. Tap **Play** to run the lights forward or **Use 2 s next** to set up a shorter shot. The number follows your selection. The generated Tokyo scene saves nothing.
+
+The same control appears after saving a quick capture with previews. Use the arrow keys to step between pins, Home or End to jump, and **Final photo** to return to the saved result. The pins are cumulative previews, typically about a second apart on short shots. They disappear when you leave the result. Gallery and Share use the saved JPEG.
+
+[Read the design note](docs/light-loom.md). Run `scripts/build.sh --handset --install` to install **Shutterweave Handset Test** alongside a release version. With multiple devices connected, set `ANDROID_SERIAL` first.
+
 > [!IMPORTANT]
 > LLM disclosure: This codebase was written with substantial help from large language models: AI coding agents working from the [`AGENTS.md`](AGENTS.md) brief in this repo.
 

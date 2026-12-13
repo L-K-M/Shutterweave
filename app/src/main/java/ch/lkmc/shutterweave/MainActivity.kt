@@ -30,6 +30,8 @@ class MainActivity : Activity(), PreviewController.Listener {
     private var modePicker: Button? = null
     private lateinit var status: TextView
     private lateinit var retry: Button
+    private lateinit var tryDemo: Button
+    private lateinit var sample: ImageView
     private lateinit var duration: TextView
     private lateinit var slider: SeekBar
     private lateinit var hint: TextView
@@ -61,6 +63,11 @@ class MainActivity : Activity(), PreviewController.Listener {
         val stage = FrameLayout(this)
         stage.setBackgroundColor(0xff000000.toInt())
         stage.addView(finder)
+        sample = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = .58f
+        }
+        stage.addView(sample)
         val message = column().apply {
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(8), dp(18), dp(8))
@@ -73,6 +80,9 @@ class MainActivity : Activity(), PreviewController.Listener {
         message.add(status, WRAP)
         retry = action("Allow camera", true) { requestOrRetry() }
         message.add(retry, WRAP)
+        message.add(View(this), FILL, dp(8))
+        tryDemo = action("Try Light Trails demo") { demo() }
+        message.add(tryDemo, WRAP)
         stage.addView(message, FrameLayout.LayoutParams(FILL, WRAP, Gravity.CENTER))
         root.add(workspace(stage, controls()), FILL, 0, 1f)
         SystemInsets.pad(root)
@@ -297,12 +307,16 @@ class MainActivity : Activity(), PreviewController.Listener {
     private fun capture(advanced: Boolean = false) {
         cameraReady = false
         preview.pause()
-        startActivity(Intent(this, ProbeActivity::class.java).apply {
+        startActivityForResult(Intent(this, ProbeActivity::class.java).apply {
             putExtra(ProbeActivity.EXTRA_MODE, mode.name)
             putExtra(ProbeActivity.EXTRA_DURATION, slider.progress)
             putExtra(ProbeActivity.EXTRA_QUICK, !advanced)
             point?.let { putExtra("meterX", it.x); putExtra("meterY", it.y) }
-        })
+        }, SHOT)
+    }
+
+    private fun demo() {
+        startActivityForResult(Intent(this, TrailsDemoActivity::class.java), SHOT)
     }
 
     private fun options() {
@@ -319,6 +333,7 @@ class MainActivity : Activity(), PreviewController.Listener {
             }
             items.add(entry)
         }
+        option("Try Light Trails demo", "Rewind a simulated night drive. No photos are saved.") { demo() }
         option("Advanced capture", "Set the stream and exposure controls for ${mode.title}.") {
             if (permission) capture(true) else requestOrRetry()
         }
@@ -370,12 +385,16 @@ class MainActivity : Activity(), PreviewController.Listener {
     }
 
     private fun permissionNeeded() {
+        sample.setImageResource(R.drawable.tokyo)
+        tryDemo.visibility = View.VISIBLE
         failed("Allow camera access to frame and take photos.")
         retry.text = if (preferences.getBoolean("asked", false) &&
             !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) "Open settings" else "Allow camera"
     }
 
     private fun opening() {
+        sample.setImageDrawable(null)
+        tryDemo.visibility = View.GONE
         cameraReady = false
         retry.visibility = View.GONE
         status.visibility = View.VISIBLE
@@ -432,6 +451,16 @@ class MainActivity : Activity(), PreviewController.Listener {
 
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == SHOT && result == RESULT_OK && data != null) {
+            val target = CaptureMode.entries.firstOrNull { it.name == data.getStringExtra(ProbeActivity.EXTRA_MODE) } ?: return
+            val seconds = data.getIntExtra(ProbeActivity.EXTRA_DURATION, 0)
+            if (seconds in 1..60) {
+                if (mode != target) select(target)
+                rememberDuration(seconds)
+                slider.progress = seconds
+            }
+            return
+        }
         if (request != IMPORT || result != RESULT_OK) return
         val uri = data?.data ?: return
         Thread({
@@ -445,6 +474,7 @@ class MainActivity : Activity(), PreviewController.Listener {
     private companion object {
         const val IMPORT = 19
         const val CAMERA = 1
+        const val SHOT = 20
         val delays = intArrayOf(0, 3, 10)
     }
 }
