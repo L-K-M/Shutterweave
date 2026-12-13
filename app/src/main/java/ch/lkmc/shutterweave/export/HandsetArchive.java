@@ -8,6 +8,8 @@ import android.provider.MediaStore;
 
 import ch.lkmc.shutterweave.core.PublishTransaction;
 
+import java.io.File;
+import java.nio.file.Files;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Map;
@@ -17,7 +19,7 @@ import java.util.zip.ZipOutputStream;
 public final class HandsetArchive {
     private HandsetArchive() {}
 
-    public static Uri save(ContentResolver resolver, String name, Map<String, byte[]> entries)
+    public static Uri save(ContentResolver resolver, String name, Map<String, byte[]> entries, Map<String, File> comparisons)
             throws IOException {
         return PublishTransaction.run(new PublishTransaction.Operations<Uri>() {
             @Override public Uri create() {
@@ -36,6 +38,13 @@ public final class HandsetArchive {
                         for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
                             zip.putNextEntry(new ZipEntry(entry.getKey()));
                             zip.write(entry.getValue());
+                            zip.closeEntry();
+                        }
+                        // Inner linear stacks are already compressed. Stream one file at a time.
+                        zip.setLevel(0);
+                        for (Map.Entry<String, File> entry : comparisons.entrySet()) {
+                            zip.putNextEntry(new ZipEntry(entry.getKey()));
+                            Files.copy(entry.getValue().toPath(), zip);
                             zip.closeEntry();
                         }
                     }
