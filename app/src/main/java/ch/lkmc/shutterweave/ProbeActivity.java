@@ -200,8 +200,12 @@ public final class ProbeActivity extends Activity {
             if (getIntent().getBooleanExtra(EXTRA_QUICK,false)) {
                 screen=new CaptureScreen(this,photoMode,getIntent().getIntExtra(EXTRA_DURATION,5),
                         () -> worker.post(() -> stopAndDrain(generation,true)),this::savePhoto,
-                        uri -> share(uri,"image/jpeg","Share photo"));
+                        uri -> share(uri,"image/jpeg","Share photo"),false);
                 resultPreview=screen.getImage();
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, screen::leave);
+                }
                 quickPending=b==null;
                 if (quickPending && storedEvidence!=null && storedEvidence.getKey().getPreview()) {
                     preview=new android.view.TextureView(this);
@@ -370,7 +374,7 @@ public final class ProbeActivity extends Activity {
         boolean allowUltra=hdrIntents!=null && !fallback &&
                 (storedEvidence==null || qualified && owner.evidence.getUltraHdrFileAndDisplayPassed());
         screen.result(makeBitmap(trialRgb,trialWidth,trialHeight,trialRotation,1f),details,
-                allowUltra,foreground && !partial && !isFinishing());
+                allowUltra,foreground && !partial && !isFinishing(),owner.elapsedCaptureNs/1_000_000L);
     }
 
     private void configurePhotoScreen(LinearLayout root, LinearLayout exposureControls, Button savePhoto,
@@ -804,8 +808,16 @@ public final class ProbeActivity extends Activity {
         if (quickPending) startPhoto();
     }
 
+    // API 33+ uses the OnBackInvokedCallback registered with the quick capture screen.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        if (screen != null) screen.leave();
+        else super.onBackPressed();
+    }
+
     @Override protected void onPause() {
         foreground = false;
+        if (screen != null) screen.pause();
         android.os.CancellationSignal saving = exportCancellation;
         if (saving != null) saving.cancel();
         if (worker != null) worker.post(() -> {
@@ -1750,7 +1762,14 @@ public final class ProbeActivity extends Activity {
                     owner.lastPreviewNs=now; long previewStart=SystemClock.elapsedRealtimeNanos();
                     try {
                         byte[] render=owner.useHdr ? owner.bracketPreview() : owner.useTrails ? owner.trails.render() : owner.accumulator.render(); android.graphics.Bitmap thumbnail=makeThumbnail(render,owner.width,owner.height,owner.rotation);
-                        runOnUiThread(() -> { try { if(trial==owner && running && !isDestroyed()) resultPreview.setImageBitmap(thumbnail); } finally { owner.previewPending.set(false); } });
+                        long offsetMs = (sensorStart - anchor) / 1_000_000L;
+                        runOnUiThread(() -> {
+                            try {
+                                if (trial != owner || !running || isDestroyed()) return;
+                                if (screen != null) screen.preview(thumbnail, offsetMs);
+                                else resultPreview.setImageBitmap(thumbnail);
+                            } finally { owner.previewPending.set(false); }
+                        });
                     } catch(RuntimeException e) { owner.previewPending.set(false); } finally { previewNs=SystemClock.elapsedRealtimeNanos()-previewStart; }
                 }
             } catch (RuntimeException e) { owner.error=e; }
@@ -1860,7 +1879,7 @@ public final class ProbeActivity extends Activity {
                 }
                 runOnUiThread(() -> { if(trial==owner && !isDestroyed()) { if (run!=null) run.setEnabled(true);
                     if (owner.renderExpired) { thumbnail.recycle(); return; }
-                    resultPreview.setImageBitmap(thumbnail);
+                    if (screen == null) resultPreview.setImageBitmap(thumbnail);
                     trialRgb=rgb;
                     hdrIntents=intents;
                     trialWidth=owner.width;
